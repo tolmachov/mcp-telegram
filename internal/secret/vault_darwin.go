@@ -26,7 +26,7 @@ type itemBackend interface {
 	Load(account string) ([]byte, error)
 	Store(account, label string, data []byte) error
 	Delete(account string) error
-	List(prefix string) (map[string][]byte, error)
+	List(prefix string) ([]string, error)
 }
 
 // Vault serialises same-process operations but performs every read against the
@@ -116,22 +116,21 @@ func (keychainBackend) Delete(account string) error {
 	return nil
 }
 
-func (keychainBackend) List(prefix string) (map[string][]byte, error) {
+func (keychainBackend) List(prefix string) ([]string, error) {
 	query := keychainQuery("")
 	query.SetMatchLimit(keychain.MatchLimitAll)
 	query.SetReturnAttributes(true)
-	query.SetReturnData(true)
 	results, err := keychain.QueryItem(query)
 	if errors.Is(err, keychain.ErrorItemNotFound) {
-		return map[string][]byte{}, nil
+		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("listing keychain items: %w", err)
 	}
-	out := make(map[string][]byte)
+	out := make([]string, 0, len(results))
 	for _, result := range results {
 		if strings.HasPrefix(result.Account, prefix) {
-			out[result.Account] = append([]byte(nil), result.Data...)
+			out = append(out, result.Account)
 		}
 	}
 	return out, nil
@@ -159,12 +158,12 @@ func (v *Vault) ConfigDelete(key string) error {
 func (v *Vault) ConfigList() ([]string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	items, err := v.backend.List(configAccountPrefix)
+	accounts, err := v.backend.List(configAccountPrefix)
 	if err != nil {
 		return nil, err
 	}
-	keys := make([]string, 0, len(items))
-	for account := range items {
+	keys := make([]string, 0, len(accounts))
+	for _, account := range accounts {
 		keys = append(keys, strings.TrimPrefix(account, configAccountPrefix))
 	}
 	sort.Strings(keys)

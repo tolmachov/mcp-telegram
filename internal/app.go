@@ -38,6 +38,10 @@ func resolveCredentials(cmd *cli.Command) (*tgclient.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	return resolveCredentialsWith(cmd, resolver)
+}
+
+func resolveCredentialsWith(cmd *cli.Command, resolver *config.Resolver) (*tgclient.Config, error) {
 	apiID, err := resolver.Int(flags.APIID, flags.EnvTelegramAPIID)
 	if err != nil {
 		return nil, err
@@ -148,11 +152,11 @@ func New(in io.Reader, out, errOut io.Writer) *cli.Command {
 					// process here would just look like "Server disconnected".
 					// login/logout still pre-flight-validate because they are
 					// interactive commands without an MCP peer to report to.
-					cfg, err := resolveCredentials(cmd)
+					resolver, err := config.NewResolver(cmd)
 					if err != nil {
 						return err
 					}
-					resolver, err := config.NewResolver(cmd)
+					cfg, err := resolveCredentialsWith(cmd, resolver)
 					if err != nil {
 						return err
 					}

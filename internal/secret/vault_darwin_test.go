@@ -40,13 +40,13 @@ func (f *fakeItemBackend) Delete(account string) error {
 	delete(f.items, account)
 	return nil
 }
-func (f *fakeItemBackend) List(prefix string) (map[string][]byte, error) {
+func (f *fakeItemBackend) List(prefix string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := map[string][]byte{}
-	for key, value := range f.items {
+	out := make([]string, 0, len(f.items))
+	for key := range f.items {
 		if strings.HasPrefix(key, prefix) {
-			out[key] = append([]byte(nil), value...)
+			out = append(out, key)
 		}
 	}
 	return out, nil
