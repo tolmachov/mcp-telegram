@@ -37,7 +37,7 @@ func (noUserFlow) Result() (LoginResult, bool) { return LoginResult{}, false }
 
 type failedSessionStore struct{ sessionstore.Store }
 
-func (s failedSessionStore) Session(tgid.UserID, string, []byte) session.Storage {
+func (s failedSessionStore) Session(tgid.UserID, string, sessionstore.SessionKey) session.Storage {
 	return sessionstoretest.FailingSession{Err: errors.New("simulated session write failure")}
 }
 

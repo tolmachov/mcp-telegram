@@ -28,7 +28,7 @@ type gatedLoginStore struct {
 	release chan struct{}
 }
 
-func (s *gatedLoginStore) Session(id tgid.UserID, sid string, key []byte) session.Storage {
+func (s *gatedLoginStore) Session(id tgid.UserID, sid string, key sessionstore.SessionKey) session.Storage {
 	return gatedLoginSession{Storage: s.Store.Session(id, sid, key), entered: s.entered, release: s.release}
 }
 

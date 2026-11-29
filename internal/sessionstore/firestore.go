@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -104,14 +105,20 @@ func (f *Firestore) list(ctx context.Context, collection string) ([]SessionRef, 
 			continue
 		}
 		// The original imported timestamp, not Firestore UpdateTime, governs orphan age.
+		// Skip documents whose metadata cannot be decoded or lacks updated_at so a
+		// single corrupt record cannot stall reclamation of valid expired sessions.
 		var data struct {
 			UpdatedAt time.Time `firestore:"updated_at"`
 		}
 		if err := doc.DataTo(&data); err != nil {
-			return nil, fmt.Errorf("sessionstore: decoding %s metadata: %w", collection, err)
+			slog.Warn("sessionstore: skipping document with malformed metadata",
+				"collection", collection, "doc_id", doc.Ref.ID, "err", err)
+			continue
 		}
 		if data.UpdatedAt.IsZero() {
-			return nil, fmt.Errorf("sessionstore: %s document has no modification time", collection)
+			slog.Warn("sessionstore: skipping document with missing modification time",
+				"collection", collection, "doc_id", doc.Ref.ID)
+			continue
 		}
 		refs = append(refs, SessionRef{UserID: userID, SID: sid, UpdatedAt: data.UpdatedAt})
 	}

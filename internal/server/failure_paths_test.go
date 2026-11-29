@@ -31,7 +31,7 @@ type assemblyLoadFailure struct {
 	deleteErr error
 }
 
-func (s *assemblyLoadFailure) Session(tgid.UserID, string, []byte) session.Storage {
+func (s *assemblyLoadFailure) Session(tgid.UserID, string, sessionstore.SessionKey) session.Storage {
 	return sessionstoretest.FailingSession{Err: s.loadErr}
 }
 

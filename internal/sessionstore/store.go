@@ -23,6 +23,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -49,11 +50,20 @@ func NewSID() string {
 	return hex.EncodeToString(b)
 }
 
+// SessionKey is the per-session encryption key share that lives only inside
+// the client's OAuth token. It redacts itself in fmt and slog output so it
+// cannot leak into logs or error messages.
+type SessionKey []byte
+
+func (SessionKey) String() string       { return "[REDACTED]" }
+func (SessionKey) GoString() string     { return "sessionstore.SessionKey([REDACTED])" }
+func (SessionKey) LogValue() slog.Value { return slog.StringValue("[REDACTED]") }
+
 // NewSessionKey returns a fresh random per-session key, the share of the
 // session encryption key that lives only in the client's OAuth token. It is a
 // secret: never log it.
-func NewSessionKey() []byte {
-	k := make([]byte, sessionKeyLen)
+func NewSessionKey() SessionKey {
+	k := make(SessionKey, sessionKeyLen)
 	_, _ = rand.Read(k) // crypto/rand.Read never returns an error
 	return k
 }
@@ -61,7 +71,7 @@ func NewSessionKey() []byte {
 // ValidSessionKey reports whether k is a well-formed per-session key — the
 // length NewSessionKey mints. A shorter key would weaken the split-key
 // protection, so the Encrypted store refuses any other.
-func ValidSessionKey(k []byte) bool { return len(k) == sessionKeyLen }
+func ValidSessionKey(k SessionKey) bool { return len(k) == sessionKeyLen }
 
 // ValidSID reports whether s is a well-formed session id — exactly sidHexLen
 // lowercase hex characters. Session ids reach this layer as an object-name /
@@ -145,7 +155,7 @@ const (
 // Backends skip entries they cannot attribute (malformed names) rather than
 // failing the whole listing.
 type Store interface {
-	Session(userID tgid.UserID, sid string, userKey []byte) session.Storage
+	Session(userID tgid.UserID, sid string, userKey SessionKey) session.Storage
 	Exists(ctx context.Context, userID tgid.UserID, sid string) (bool, error)
 	Delete(ctx context.Context, userID tgid.UserID, sid string) error
 	List(ctx context.Context) ([]SessionRef, error)
@@ -290,7 +300,10 @@ func (e *GrantConflictError) Error() string { return ErrGrantConflict.Error() }
 func (e *GrantConflictError) Is(target error) bool { return target == ErrGrantConflict }
 
 // grantCASAttempts bounds the load/compare-and-swap retries of one grant update.
-const grantCASAttempts = 4
+const (
+	grantCASAttempts   = 4
+	grantRereadTimeout = 5 * time.Second
+)
 
 func (s *encryptedStore) RedeemCode(ctx context.Context, family string, expiresAt time.Time) (bool, error) {
 	if !ValidSID(family) {
@@ -401,7 +414,11 @@ func writeGrant(ctx context.Context, b backend, family string, grant GrantRecord
 		}
 		return false, conflict.Current, conflict.Version, nil
 	}
-	current, currentVersion, loadErr := b.LoadGrant(ctx, family)
+	// Detach the post-error re-read from caller cancellation so a client that
+	// disconnected right as the write landed does not hide our WriteID.
+	rereadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantRereadTimeout)
+	defer cancel()
+	current, currentVersion, loadErr := b.LoadGrant(rereadCtx, family)
 	if loadErr != nil {
 		return false, GrantRecord{}, 0, fmt.Errorf("storing grant: outcome unknown, as re-reading it failed too: %w", errors.Join(err, loadErr))
 	}

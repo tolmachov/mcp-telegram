@@ -48,10 +48,10 @@ type stateClaims struct {
 // sealed blobs. Family is the refresh-grant family, the authorization code's
 // random id.
 type grantClaims struct {
-	Resource   string `json:"res"`
-	SessionID  string `json:"sid"`
-	SessionKey []byte `json:"sk"`
-	Family     string `json:"fam"`
+	Resource   string                  `json:"res"`
+	SessionID  string                  `json:"sid"`
+	SessionKey sessionstore.SessionKey `json:"sk"`
+	Family     string                  `json:"fam"`
 }
 
 // valid reports whether the grant identity is well formed for issuer: the
