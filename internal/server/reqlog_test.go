@@ -185,3 +185,35 @@ func TestToolErrorTextTruncates(t *testing.T) {
 		t.Errorf("empty content should yield empty string, got %q", got)
 	}
 }
+
+func TestRequestLogRedactsCursorAndCapsNonStringAndUTF8(t *testing.T) {
+	args := `{"cursor":"eyJxIjoic2VjcmV0In0","chat_ids":[` + strings.Repeat("123456,", 50) + `1]}`
+	out := runMiddleware(t, slog.LevelInfo, 1, methodCallTool,
+		callToolReq("SearchMessages", args),
+		&mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil)
+
+	if strings.Contains(out, "eyJxIjoic2VjcmV0In0") {
+		t.Errorf("cursor leaked verbatim into log: %q", out)
+	}
+	if !strings.Contains(out, "cursor_len:") {
+		t.Errorf("expected cursor_len in log, got: %q", out)
+	}
+	if !strings.Contains(out, "…(truncated)") {
+		t.Errorf("expected oversized chat_ids array to be truncated, got: %q", out)
+	}
+
+	// UTF-8 rune boundary safety.
+	cyrillic := strings.Repeat("ж", 300) // 600 bytes
+	got := truncateUTF8(cyrillic, maxParamValueLen)
+	if !strings.HasSuffix(got, "…(truncated)") || strings.ContainsRune(got, '\uFFFD') {
+		t.Errorf("truncateUTF8 broke UTF-8: %q", got)
+	}
+}
+
+func TestRequestLogResourceReadErrorWarnsNotErrors(t *testing.T) {
+	out := runMiddleware(t, slog.LevelInfo, 1, methodReadResource,
+		&mcp.ReadResourceRequest{}, nil, errors.New("chat not accessible"))
+	if !strings.Contains(out, "level=WARN") {
+		t.Errorf("resources/read error should log at Warn, got: %q", out)
+	}
+}
