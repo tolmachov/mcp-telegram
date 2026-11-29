@@ -18,7 +18,9 @@ func TestStateDirAndAtomicWrite(t *testing.T) {
 	assert.Equal(t, filepath.Join(stateHome, "mcp-telegram"), dir)
 	info, err := os.Stat(dir)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	}
 
 	path := filepath.Join(dir, "value")
 	require.NoError(t, WriteFileAtomic(path, []byte("first"), 0o600, ".value.*.tmp"))
@@ -28,7 +30,9 @@ func TestStateDirAndAtomicWrite(t *testing.T) {
 	assert.Equal(t, "second", string(got))
 	info, err = os.Stat(path)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
 }
 
 func TestStateDirRejectsRelativeHomeAndAtomicWriteNeedsParent(t *testing.T) {

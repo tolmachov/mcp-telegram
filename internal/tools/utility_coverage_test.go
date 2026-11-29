@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -254,9 +255,11 @@ func TestBackupMessagesWritesAtomicallyInsideConfiguredPath(t *testing.T) {
 	content, err := os.ReadFile(target) //nolint:gosec // target is inside the test's private temporary directory.
 	require.NoError(t, err)
 	assert.Contains(t, string(content), "backed up")
-	info, err := os.Stat(target)
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(target)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
 	assert.Zero(t, inv.Remaining())
 }
 
