@@ -8,6 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 
+	"github.com/tolmachov/mcp-telegram/internal/sessionstore"
 	"github.com/tolmachov/mcp-telegram/internal/tgid"
 )
 
@@ -67,7 +68,7 @@ type UserIdentity struct {
 	// SessionKey is this authorization's per-session encryption key from the
 	// token. It is passed to the session store to decrypt this session's blob.
 	// Treat as secret: never log it.
-	SessionKey []byte
+	SessionKey sessionstore.SessionKey
 }
 
 // Identity returns the user whose bearer token authenticated the HTTP request

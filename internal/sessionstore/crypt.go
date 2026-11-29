@@ -61,7 +61,7 @@ type sessionCipher struct {
 
 // forSession derives the session's AEADs for every key in the ring. The
 // Encrypted store has already checked userKey (ValidSessionKey).
-func (c *Cipher) forSession(userID tgid.UserID, userKey []byte) (*sessionCipher, error) {
+func (c *Cipher) forSession(userID tgid.UserID, userKey SessionKey) (*sessionCipher, error) {
 	sc := &sessionCipher{
 		primary: c.ring.Primary().ID,
 		aeads:   map[byte]cipher.AEAD{},
@@ -151,7 +151,7 @@ type brokenSession struct{ err error }
 func (b brokenSession) LoadSession(context.Context) ([]byte, error) { return nil, b.err }
 func (b brokenSession) StoreSession(context.Context, []byte) error  { return b.err }
 
-func (s *encryptedStore) Session(userID tgid.UserID, sid string, userKey []byte) session.Storage {
+func (s *encryptedStore) Session(userID tgid.UserID, sid string, userKey SessionKey) session.Storage {
 	if !ValidSID(sid) {
 		return brokenSession{err: ErrInvalidSID}
 	}
@@ -268,11 +268,17 @@ func (s *encryptedSession) LoadSession(ctx context.Context) ([]byte, error) {
 		// ErrCorruptSession makes the fault loud and non-destructive.
 		return nil, err
 	}
+	if len(plaintext) == 0 {
+		return nil, session.ErrNotFound
+	}
 	return plaintext, nil
 }
 
 // StoreSession seals data first, so nothing is written unencrypted.
 func (s *encryptedSession) StoreSession(ctx context.Context, data []byte) error {
+	if len(data) == 0 {
+		return fmt.Errorf("encrypted store: refusing to store empty session")
+	}
 	blob, err := s.cipher.seal(data)
 	if err != nil {
 		return err

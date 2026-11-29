@@ -10,6 +10,8 @@ import (
 	"github.com/gotd/td/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/tolmachov/mcp-telegram/internal/tgid"
 )
 
 func TestFirestoreImportedSession(t *testing.T) {
@@ -76,10 +78,24 @@ func TestFirestoreListingValidatesMetadata(t *testing.T) {
 	refs, err := b.List(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, refs)
+
+	// Malformed documents (missing updated_at or wrong field type) must be
+	// skipped rather than aborting the listing and stalling reclamation of
+	// valid expired sessions alongside them.
 	_, err = b.client.Collection(firestoreSessions).Doc(sessionBase(42, testSID)).Set(ctx, map[string]any{"data": []byte("x")})
 	require.NoError(t, err)
-	_, err = b.List(ctx)
-	require.ErrorContains(t, err, "no modification time")
+	_, err = b.client.Collection(firestoreSessions).Doc(sessionBase(43, testSID)).Set(ctx, map[string]any{"data": []byte("y"), "updated_at": "not-a-timestamp"})
+	require.NoError(t, err)
+	expiredAt := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	_, err = b.client.Collection(firestoreSessions).Doc(sessionBase(44, testSID)).Set(ctx, map[string]any{"data": []byte("z"), "updated_at": expiredAt})
+	require.NoError(t, err)
+
+	refs, err = b.List(ctx)
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	assert.Equal(t, tgid.UserID(44), refs[0].UserID)
+	assert.Equal(t, testSID, refs[0].SID)
+	assert.True(t, refs[0].UpdatedAt.Equal(expiredAt))
 }
 
 func TestFirestoreListingIgnoresPayload(t *testing.T) {

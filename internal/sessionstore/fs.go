@@ -42,6 +42,9 @@ func NewFS(dir string) (*FS, error) {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, fmt.Errorf("sessionstore: creating %s: %w", d, err)
 		}
+		if err := os.Chmod(d, 0o700); err != nil { //nolint:gosec // G302: directory requires owner execute bit (0700)
+			return nil, fmt.Errorf("sessionstore: securing %s: %w", d, err)
+		}
 	}
 	return f, nil
 }

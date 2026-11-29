@@ -423,6 +423,32 @@ func TestNewSessionIdentityIsValid(t *testing.T) {
 	}
 }
 
+func TestSessionKeyRedactsInFmtAndSlog(t *testing.T) {
+	key := NewSessionKey()
+	if got := key.String(); got != "[REDACTED]" {
+		t.Errorf("String() = %q, want [REDACTED]", got)
+	}
+	if got := key.GoString(); got != "sessionstore.SessionKey([REDACTED])" {
+		t.Errorf("GoString() = %q, want redacted", got)
+	}
+	if got := key.LogValue().String(); got != "[REDACTED]" {
+		t.Errorf("LogValue() = %q, want [REDACTED]", got)
+	}
+}
+
+func TestEncryptedStoreRejectsEmptySessionPayload(t *testing.T) {
+	ctx := t.Context()
+	cipher := newCipher(t, testIssuer, newKey(t))
+	store := Encrypted(newTestFS(t), cipher)
+	s := store.Session(tgid.UserID(93), testSID, NewSessionKey())
+	if err := s.StoreSession(ctx, nil); err == nil {
+		t.Error("StoreSession(nil) must fail")
+	}
+	if err := s.StoreSession(ctx, []byte{}); err == nil {
+		t.Error("StoreSession(empty) must fail")
+	}
+}
+
 // TestEncryptedStoreRejectsInvalidSID pins the store-boundary guard: a non-empty
 // sid that is not a valid session id is refused by every method that turns it
 // into an object name, so a malformed value can never build a storage path.
