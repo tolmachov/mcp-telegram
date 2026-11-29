@@ -60,11 +60,12 @@ func removePeer(peers []tg.InputPeerClass, target tg.InputPeerClass) []tg.InputP
 	return out
 }
 
-// peerBareIDs maps a peer slice to its bare IDs, skipping peers without one.
+// peerBareIDs maps a peer slice to its bare IDs, skipping peers without a
+// positive bare ID (e.g. InputPeerSelf or InputPeerEmpty).
 func peerBareIDs(peers []tg.InputPeerClass) []int64 {
 	ids := make([]int64, 0, len(peers))
 	for _, p := range peers {
-		if _, id, ok := peerBareID(p); ok {
+		if _, id, ok := peerBareID(p); ok && id > 0 {
 			ids = append(ids, id)
 		}
 	}

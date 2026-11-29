@@ -436,8 +436,8 @@ func (h *DeleteFolderHandler) Register(s *mcp.Server) {
 }
 
 func (h *DeleteFolderHandler) handle(ctx context.Context, _ *mcp.CallToolRequest, in DeleteFolderInput) (*mcp.CallToolResult, *DeleteFolderResult, error) {
-	if in.FolderID <= 0 {
-		return ErrResult("folder_id is required: a positive folder ID from GetFolders."), nil, nil
+	if in.FolderID < minCustomFolderID {
+		return ErrResult(fmt.Sprintf("folder_id is required: a custom folder ID (>= %d) from GetFolders.", minCustomFolderID)), nil, nil
 	}
 	if errRes := requireExplicitConfirmation(in.Confirm, "delete the folder"); errRes != nil {
 		return errRes, nil, nil
@@ -448,7 +448,20 @@ func (h *DeleteFolderHandler) handle(ctx context.Context, _ *mcp.CallToolRequest
 	if err != nil {
 		return nil, nil, failed(op, fmt.Errorf("reading folders: %w", err))
 	}
-	if !slices.Contains(folderIDs(filters), in.FolderID) {
+	found := false
+	for _, f := range filters.Filters {
+		switch df := f.(type) {
+		case *tg.DialogFilter:
+			if df.ID == in.FolderID {
+				found = true
+			}
+		case *tg.DialogFilterChatlist:
+			if df.ID == in.FolderID {
+				return nil, nil, failedHint(op, errors.New("shared/imported folders cannot be deleted with DeleteFolder"), "Leave the shared folder in an official Telegram client.")
+			}
+		}
+	}
+	if !found {
 		return nil, nil, failedHint(op, errors.New("no folder with that ID"), "List your folders with GetFolders.")
 	}
 
@@ -498,8 +511,8 @@ func (h *AddChatsToFolderHandler) Register(s *mcp.Server) {
 }
 
 func (h *AddChatsToFolderHandler) handle(ctx context.Context, _ *mcp.CallToolRequest, in AddChatsToFolderInput) (*mcp.CallToolResult, *AddChatsToFolderResult, error) {
-	if in.FolderID <= 0 {
-		return ErrResult("folder_id is required: a positive folder ID from GetFolders."), nil, nil
+	if in.FolderID < minCustomFolderID {
+		return ErrResult(fmt.Sprintf("folder_id is required: a custom folder ID (>= %d) from GetFolders.", minCustomFolderID)), nil, nil
 	}
 	if len(in.Chats) == 0 {
 		return ErrResult("chats is required: one or more @usernames or numeric chat IDs to add."), nil, nil
@@ -553,8 +566,8 @@ func (h *RemoveChatsFromFolderHandler) Register(s *mcp.Server) {
 }
 
 func (h *RemoveChatsFromFolderHandler) handle(ctx context.Context, _ *mcp.CallToolRequest, in RemoveChatsFromFolderInput) (*mcp.CallToolResult, *RemoveChatsFromFolderResult, error) {
-	if in.FolderID <= 0 {
-		return ErrResult("folder_id is required: a positive folder ID from GetFolders."), nil, nil
+	if in.FolderID < minCustomFolderID {
+		return ErrResult(fmt.Sprintf("folder_id is required: a custom folder ID (>= %d) from GetFolders.", minCustomFolderID)), nil, nil
 	}
 	if len(in.Chats) == 0 {
 		return ErrResult("chats is required: one or more @usernames or numeric chat IDs to remove."), nil, nil

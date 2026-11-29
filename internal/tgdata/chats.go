@@ -149,7 +149,7 @@ type dialogPeer interface {
 // The entities of every page feed peers' cache, so the chat IDs the listing
 // hands out resolve without a probe.
 func GetChats(ctx context.Context, peers *tgclient.Resolver, onProgress ProgressFunc) (*ChatsList, error) {
-	var chatsList []ChatInfo
+	chatsList := []ChatInfo{}
 	truncated := false
 
 	startTime := time.Now()

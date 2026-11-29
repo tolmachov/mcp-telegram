@@ -39,8 +39,9 @@ type PinnedChatsProvider struct {
 	// that match what is actually registered (never an interim "about to apply"
 	// state). Refreshes are additionally serialised by the singleflight, so mu is
 	// really just future-proofing for a second reader.
-	mu          sync.Mutex
-	currentURIs []string // track current pinned resource URIs for cleanup (unsorted, preserves Telegram order)
+	mu           sync.Mutex
+	currentURIs  []string          // track current pinned resource URIs (unsorted, preserves Telegram order)
+	fingerprints map[string]string // URI -> fingerprint of currently registered pinned resources
 	// sortedFingerprints is a sorted per-chat fingerprint (uri + name + type) of
 	// the last-applied set, for O(len) diffing via slices.Equal. It keys on more
 	// than the URI so that a rename (same chat ID/URI, new title) still counts as
@@ -96,13 +97,16 @@ func (p *PinnedChatsProvider) doRefresh(ctx context.Context) error {
 	// not just the URI, so a renamed pinned chat (same ID/URI) still re-registers
 	// with its fresh Name/Description instead of showing a stale title forever.
 	newURIs := make([]string, 0, len(chats))
+	newFingerprints := make(map[string]string, len(chats))
 	sortedNew := make([]string, 0, len(chats))
 	for _, chat := range chats {
 		uri := fmt.Sprintf("telegram://chats/%d/messages", chat.ID)
 		newURIs = append(newURIs, uri)
 		// \x00 cannot occur in a URI, chat name, or type string, so it is an
 		// unambiguous field separator for the fingerprint.
-		sortedNew = append(sortedNew, fmt.Sprintf("%s\x00%s\x00%s", uri, chat.Name, chat.Type))
+		fp := fmt.Sprintf("%s\x00%s\x00%s", uri, chat.Name, chat.Type)
+		newFingerprints[uri] = fp
+		sortedNew = append(sortedNew, fp)
 	}
 	slices.Sort(sortedNew)
 
@@ -114,24 +118,28 @@ func (p *PinnedChatsProvider) doRefresh(ctx context.Context) error {
 		p.mu.Unlock()
 		return nil
 	}
-	prevURIs := p.currentURIs
+	prevFingerprints := p.fingerprints
 	p.mu.Unlock()
 
-	// Apply the change to the registry BEFORE committing the state fields below,
-	// so currentURIs/sortedFingerprints never claim "applied" for a set that is
-	// not actually registered. doRefresh is serialised against itself by the
-	// singleflight in RefreshResources, so no concurrent refresh can observe the
-	// interim state; the only reader of these fields is doRefresh itself.
-
-	// Remove previously added pinned resources.
-	if len(prevURIs) > 0 {
-		p.server.RemoveResources(prevURIs...)
+	// Apply only the diff to the registry BEFORE committing the state fields
+	// below: remove only URIs that are no longer pinned, and add/update only
+	// URIs whose fingerprint is new or changed. This avoids a momentary empty
+	// resource set and redundant notifications for unchanged pinned chats.
+	var removed []string
+	for uri := range prevFingerprints {
+		if _, stillPinned := newFingerprints[uri]; !stillPinned {
+			removed = append(removed, uri)
+		}
+	}
+	if len(removed) > 0 {
+		p.server.RemoveResources(removed...)
 	}
 
-	// Register the new pinned resources individually.
-	// Each closure captures its own chat for the handler.
 	for _, chat := range chats {
 		uri := fmt.Sprintf("telegram://chats/%d/messages", chat.ID)
+		if prevFingerprints[uri] == newFingerprints[uri] {
+			continue
+		}
 		chatCopy := chat
 		res := &mcp.Resource{
 			URI:         uri,
@@ -148,6 +156,7 @@ func (p *PinnedChatsProvider) doRefresh(ctx context.Context) error {
 	// Commit the applied set only now that the registry reflects it.
 	p.mu.Lock()
 	p.currentURIs = newURIs
+	p.fingerprints = newFingerprints
 	p.sortedFingerprints = sortedNew
 	p.mu.Unlock()
 	// Both AddResource and RemoveResources auto-emit

@@ -172,17 +172,22 @@ func scoreChats(query string, chats []tgdata.ChatInfo) []SearchResult {
 }
 
 func mergeSearchResults(groups ...[]SearchResult) []SearchResult {
-	byID := make(map[int64]SearchResult)
+	type chatKey struct {
+		kind tgdata.ChatType
+		id   int64
+	}
+	byKey := make(map[chatKey]SearchResult)
 	for _, group := range groups {
 		for _, result := range group {
-			previous, exists := byID[result.ID]
+			key := chatKey{kind: result.Type, id: result.ID}
+			previous, exists := byKey[key]
 			if !exists || result.Distance < previous.Distance {
-				byID[result.ID] = result
+				byKey[key] = result
 			}
 		}
 	}
-	merged := make([]SearchResult, 0, len(byID))
-	for _, result := range byID {
+	merged := make([]SearchResult, 0, len(byKey))
+	for _, result := range byKey {
 		merged = append(merged, result)
 	}
 	sortSearchResults(merged)

@@ -7,14 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -114,7 +117,7 @@ func (h *MediaGetHandler) Register(s *mcp.Server) {
 }
 
 // mediaURIPattern matches: telegram://media/{id}/{access_hash}/{dc_id}/{thumb}?ref={base64}
-var mediaURIPattern = regexp.MustCompile(`^telegram://media/(\d+)/(-?\d+)/(\d+)/([a-zA-Z]+)\?ref=(.+)$`)
+var mediaURIPattern = regexp.MustCompile(`^telegram://media/(-?\d+)/(-?\d+)/(\d+)/([a-zA-Z]+)\?ref=(.*)$`)
 
 func (h *MediaGetHandler) handle(ctx context.Context, req *mcp.CallToolRequest, in GetMediaInput) (*mcp.CallToolResult, any, error) {
 	if in.URI == "" {
@@ -181,16 +184,24 @@ func (h *MediaGetHandler) handle(ctx context.Context, req *mcp.CallToolRequest, 
 				h.maxBytes, buf.Len(),
 			))
 		}
+		if tgerr.Is(err, "FILE_REFERENCE_EXPIRED") {
+			return nil, nil, failedHint(op, err, "The media file reference has expired. Re-fetch the message with GetMessages to obtain a fresh media URI.")
+		}
 		return nil, nil, failed(op, err)
 	}
 	sendProgress(ctx, req, float64(buf.Len()), float64(buf.Len()), fmt.Sprintf("Downloaded %d bytes", buf.Len()))
+
+	mimeType := http.DetectContentType(buf.Bytes())
+	if !strings.HasPrefix(mimeType, "image/") {
+		mimeType = "image/jpeg"
+	}
 
 	// Return as image content. The SDK marshals []byte to base64 in JSON, so
 	// pass raw bytes here — DO NOT base64-encode upfront.
 	return &mcp.CallToolResult{
 		Content: []mcp.Content{
 			&mcp.TextContent{Text: "Photo downloaded successfully"},
-			&mcp.ImageContent{Data: buf.Bytes(), MIMEType: "image/jpeg"},
+			&mcp.ImageContent{Data: buf.Bytes(), MIMEType: mimeType},
 		},
 	}, nil, nil
 }
