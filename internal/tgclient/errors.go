@@ -67,7 +67,7 @@ func IsBeyondRequest(err error) bool {
 // shouldRefreshPeer identifies stale-access-hash errors for which WithPeer
 // drops the cached peer and runs its call once more on a fresh resolve.
 func shouldRefreshPeer(err error) bool {
-	return tgerr.Is(err, "PEER_ID_INVALID", "CHANNEL_INVALID", "CHAT_ID_INVALID")
+	return tgerr.Is(err, "PEER_ID_INVALID", "CHANNEL_INVALID", "CHAT_ID_INVALID", "USER_ID_INVALID")
 }
 
 // ErrUnresolvablePeer is the failure to turn a chat reference into a peer

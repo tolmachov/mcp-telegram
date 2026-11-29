@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 
 	"github.com/gotd/td/session"
@@ -86,15 +87,15 @@ func StartQRLogin(ctx context.Context, cfg *Config) (*QRFlow, error) {
 		return nil, fmt.Errorf("tgclient: API ID and hash are required for QR login")
 	}
 	storage := &session.StorageMemory{}
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	// A dedicated dispatcher is required: qrlogin waits for the
 	// updateLoginToken push that Telegram sends when the QR is scanned.
 	dispatcher := tg.NewUpdateDispatcher()
-	client := telegram.NewClient(cfg.APIID, cfg.APIHash, telegram.Options{
-		SessionStorage: storage,
-		UpdateHandler:  dispatcher,
+	logger := slog.Default()
+	client := newClient(runCtx, cfg, storage, logger, telegram.Options{
+		Logger:        gotdLogger(logger),
+		UpdateHandler: dispatcher,
 	})
-
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	f := &QRFlow{
 		state:      QRWaiting,
 		passwordCh: make(chan string, 1),

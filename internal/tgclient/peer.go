@@ -107,6 +107,9 @@ func resolvePeer(ctx context.Context, client *tg.Client, dialogID int64) (Peer, 
 func resolveUser(ctx context.Context, client *tg.Client, id int64) (Peer, bool, error) {
 	users, err := client.UsersGetUsers(ctx, []tg.InputUserClass{&tg.InputUser{UserID: id}})
 	if err != nil {
+		if tgerr.Is(err, "USER_ID_INVALID", "PEER_ID_INVALID") {
+			return Peer{}, false, nil
+		}
 		return Peer{}, false, fmt.Errorf("resolving user %d: %w", id, err)
 	}
 	if len(users) == 0 {

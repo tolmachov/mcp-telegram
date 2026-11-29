@@ -10,11 +10,11 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gotd/td/tg"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/tolmachov/mcp-telegram/internal/authsrv"
 	"github.com/tolmachov/mcp-telegram/internal/completion"
@@ -106,9 +106,10 @@ type Server struct {
 	// session is authorized. New sets connectStoredSession; tests set their
 	// own.
 	connectLocal func(ctx context.Context) (localClient, error)
-	// probeMu serialises authProbe — see its doc comment for why concurrent
-	// probes on one stored session are a hazard rather than just waste.
-	probeMu sync.Mutex
+	// probeGroup collapses concurrent authProbe calls onto one live check so
+	// two probes never race on the same stored auth key (AUTH_KEY_DUPLICATED)
+	// while still respecting each caller's context cancellation.
+	probeGroup singleflight.Group
 }
 
 // New creates a new MCP server from an Options bundle.

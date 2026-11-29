@@ -81,7 +81,7 @@ func (r *Resolver) Resolve(ctx context.Context, id int64) (Peer, error) {
 		if peer, ok := r.cached(id); ok {
 			return peer, nil
 		}
-		probeCtx, cancel := context.WithTimeout(r.life, peerResolveTimeout)
+		probeCtx, cancel := context.WithTimeout(WithWaitBudget(r.life), peerResolveTimeout)
 		defer cancel()
 		peer, err := resolvePeer(probeCtx, r.client, id)
 		if err != nil {
