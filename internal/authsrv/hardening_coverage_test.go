@@ -124,7 +124,7 @@ func TestTokenAndIdentityDefensiveBranches(t *testing.T) {
 	a, ts := newTestServer(t, testConfig(t), sessionstoretest.New(t), neverStartLogin)
 
 	recorder := httptest.NewRecorder()
-	a.mintTokens(recorder, mintInput{})
+	a.mintTokens(recorder, a.now(), mintInput{})
 	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
 
 	resp, err := http.Post(ts.URL+"/token", "application/x-www-form-urlencoded", strings.NewReader(strings.Repeat("x", maxFormBody+1)))

@@ -37,7 +37,7 @@ func (a *AuthServer) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	challenge := q.Get("code_challenge")
 	method := q.Get("code_challenge_method")
-	if challenge == "" || method != "S256" {
+	if !validCodeChallenge(challenge) || method != "S256" {
 		redirectError(w, r, redirectURI, state, "invalid_request", "PKCE with code_challenge_method=S256 is required")
 		return
 	}
@@ -347,11 +347,16 @@ input[type=password]{width:100%;box-sizing:border-box;margin-top:6px;padding:10p
 
 	function poll() {
 		if (stopped) { return; }
-		fetch("/login/poll?login=" + encodeURIComponent(loginID))
+		var abort = new AbortController();
+		var timer = setTimeout(function () { abort.abort(); }, 15000);
+		fetch("/login/poll?login=" + encodeURIComponent(loginID), {signal: abort.signal})
 			.then(function (r) { return r.json(); })
 			.then(apply)
 			.catch(function () {})
-			.then(function () { if (!stopped) { setTimeout(poll, 2000); } });
+			.then(function () {
+				clearTimeout(timer);
+				if (!stopped) { setTimeout(poll, 2000); }
+			});
 	}
 	poll();
 })();
@@ -366,6 +371,8 @@ func setInterstitialHeaders(w http.ResponseWriter) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	// connect-src 'self' is required for the poll loop and the password
 	// submit; everything else stays closed.

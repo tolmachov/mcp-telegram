@@ -4,18 +4,29 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
 
-// maxRegistrationBody bounds the /register request body.
-const maxRegistrationBody = 64 << 10
+// Registration metadata bounds. Because client_id embeds the registered
+// metadata inside an HMAC-signed blob, bounding these prevents oversized
+// client_ids and UI-spoofing client names on the login consent page.
+const (
+	maxRegistrationBody  = 64 << 10
+	maxRedirectURIs      = 16
+	maxRedirectURILength = 512
+	maxClientNameRunes   = 80
+)
 
 // handleRegister implements Dynamic Client Registration (RFC 7591). Nothing
 // is stored: the issued client_id is an HMAC-signed blob embedding the
 // registered redirect URIs, which /authorize later verifies and matches
 // against. All clients are public (PKCE, no secret).
 func (a *AuthServer) handleRegister(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	var meta oauthex.ClientRegistrationMetadata
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRegistrationBody)).Decode(&meta); err != nil {
 		a.registrationError(w, "invalid_client_metadata", "request body is not valid JSON")
@@ -25,12 +36,21 @@ func (a *AuthServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 		a.registrationError(w, "invalid_redirect_uri", "at least one redirect_uri is required")
 		return
 	}
+	if len(meta.RedirectURIs) > maxRedirectURIs {
+		a.registrationError(w, "invalid_redirect_uri", fmt.Sprintf("at most %d redirect_uris are allowed", maxRedirectURIs))
+		return
+	}
 	for _, u := range meta.RedirectURIs {
-		if !a.policy.allowed(u) {
+		if len(u) > maxRedirectURILength || !a.policy.allowed(u) {
 			a.registrationError(w, "invalid_redirect_uri",
 				fmt.Sprintf("redirect_uri %q is not allowed: use a loopback http URI or ask the server operator to allowlist it", u))
 			return
 		}
+	}
+	meta.ClientName = sanitizeClientName(meta.ClientName)
+	if utf8.RuneCountInString(meta.ClientName) > maxClientNameRunes {
+		a.registrationError(w, "invalid_client_metadata", fmt.Sprintf("client_name must be at most %d characters", maxClientNameRunes))
+		return
 	}
 	for _, gt := range meta.GrantTypes {
 		if gt != "authorization_code" && gt != "refresh_token" {
@@ -110,4 +130,18 @@ func clientDisplayName(c *clientIDClaims) string {
 		return c.ClientName
 	}
 	return "An MCP client"
+}
+
+// sanitizeClientName trims whitespace and strips control and format (including
+// bidirectional override) characters so a client cannot spoof the consent page.
+func sanitizeClientName(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range strings.TrimSpace(name) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
 }

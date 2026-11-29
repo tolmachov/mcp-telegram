@@ -19,6 +19,9 @@ const (
 	// sweepMargin pads the refresh-token TTL against clock skew between the
 	// storage backend's mtime and this process's clock.
 	sweepMargin = 24 * time.Hour
+	// sweepTimeout bounds a single sweep iteration so a wedged backend cannot
+	// block subsequent sweeps indefinitely.
+	sweepTimeout = 10 * time.Minute
 )
 
 // sessionSweeper periodically deletes unreachable session blobs. Same
@@ -70,10 +73,12 @@ func (a *AuthServer) runIsolated(task string, run func()) {
 // Each part runs isolated, so a part that panics on every sweep cannot keep
 // the others from running.
 func (a *AuthServer) runSweep(ctx context.Context) {
-	a.runIsolated("session sweep", func() { a.sweepRefs(ctx, "sessions", a.store.List, a.store.Delete) })
-	a.runIsolated("tombstone sweep", func() { a.sweepRefs(ctx, "tombstones", a.store.ListRevoked, a.store.DeleteRevoked) })
+	sweepCtx, cancel := context.WithTimeout(ctx, sweepTimeout)
+	defer cancel()
+	a.runIsolated("session sweep", func() { a.sweepRefs(sweepCtx, "sessions", a.store.List, a.store.Delete) })
+	a.runIsolated("tombstone sweep", func() { a.sweepRefs(sweepCtx, "tombstones", a.store.ListRevoked, a.store.DeleteRevoked) })
 	a.runIsolated("grant sweep", func() {
-		undecodable, err := a.store.SweepAuthState(ctx, a.now())
+		undecodable, err := a.store.SweepAuthState(sweepCtx, a.now())
 		for _, family := range undecodable {
 			a.logger.Warn("oauth state sweep: deleted an undecodable grant record",
 				"family", family)
