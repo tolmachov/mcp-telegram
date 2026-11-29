@@ -114,6 +114,19 @@ func TestParseTMeLink(t *testing.T) {
 		{name: "too many segments", input: "https://t.me/durov/1/2/3", wantErr: true},
 		{name: "username too short", input: "https://t.me/abcd/123", wantErr: true},
 		{name: "username starts with digit", input: "https://t.me/1durov/123", wantErr: true},
+		{name: "message id overflows int32", input: "https://t.me/c/1234567890/3000000000", wantErr: true},
+		{name: "topic id overflows int32", input: "https://t.me/durov/3000000000/42", wantErr: true},
+		{name: "https resolve host rejected", input: "https://resolve?domain=durov&post=123", wantErr: true},
+		{name: "https public comment link rejected", input: "https://t.me/durov/100?comment=555", wantErr: true},
+		{name: "https private comment link rejected", input: "https://t.me/c/1234567890/100?comment=555", wantErr: true},
+		{name: "tg resolve comment link rejected", input: "tg://resolve?domain=durov&post=100&comment=555", wantErr: true},
+		{
+			name:    "tg privatepost link",
+			input:   "tg://privatepost?channel=1234567890&post=42&thread=7",
+			channel: 1234567890,
+			topic:   7,
+			msgID:   42,
+		},
 	}
 
 	for _, tt := range tests {

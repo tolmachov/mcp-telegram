@@ -75,3 +75,24 @@ func TestPreparedRepliesPageRestoresThread(t *testing.T) {
 	_, invalid = prepareRepliesPage(GetRepliesInput{Cursor: cursor, BeforeMessageID: "30"})
 	require.NotNil(t, invalid)
 }
+
+func TestParseMessagePageCursorRejectsInvalidIDs(t *testing.T) {
+	cases := []struct {
+		name string
+		cur  messagePageCursor
+		kind string
+	}{
+		{name: "replies missing root", cur: messagePageCursor{Kind: cursorKindReplies, ChatID: 77, OffsetID: 10, Limit: 5}, kind: cursorKindReplies},
+		{name: "replies root overflows int32", cur: messagePageCursor{Kind: cursorKindReplies, ChatID: 77, OffsetID: 10, Limit: 5, RootMessageID: 3000000000}, kind: cursorKindReplies},
+		{name: "offset overflows int32", cur: messagePageCursor{Kind: cursorKindHistory, ChatID: 77, OffsetID: 3000000000, Limit: 5}, kind: cursorKindHistory},
+		{name: "negative top_msg_id", cur: messagePageCursor{Kind: cursorKindSearch, ChatID: 77, OffsetID: 10, Limit: 5, Query: "hi", TopMsgID: -1}, kind: cursorKindSearch},
+		{name: "search missing query", cur: messagePageCursor{Kind: cursorKindSearch, ChatID: 77, OffsetID: 10, Limit: 5}, kind: cursorKindSearch},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := formatMessagePageCursor(tc.cur)
+			_, err := parseMessagePageCursor(raw, tc.kind)
+			require.Error(t, err)
+		})
+	}
+}

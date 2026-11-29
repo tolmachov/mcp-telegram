@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/tolmachov/mcp-telegram/internal/presentation"
 	"github.com/tolmachov/mcp-telegram/internal/tgclient"
+	"github.com/tolmachov/mcp-telegram/internal/tgid"
 )
 
 // Handler is the interface every tool implements. Each handler registers
@@ -141,7 +143,13 @@ func sendProgress(ctx context.Context, req *mcp.CallToolRequest, progress, total
 // Every tool with a typed output must be registered through this instead of
 // mcp.AddTool.
 func AddTool[In, Out any](s *mcp.Server, t *mcp.Tool, h mcp.ToolHandlerFor[In, *Out]) {
-	mcp.AddTool(s, t, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, *Out, error) {
+	mcp.AddTool(s, t, func(ctx context.Context, req *mcp.CallToolRequest, in In) (res *mcp.CallToolResult, out *Out, retErr error) {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.ErrorContext(ctx, "tool handler panicked", "tool", t.Name, "panic", r, "stack", string(debug.Stack()))
+				res, out, retErr = nil, nil, fmt.Errorf("%s failed due to an internal error (server bug)", t.Name)
+			}
+		}()
 		res, out, err := h(tgclient.WithWaitBudget(ctx), req, in)
 		if err != nil {
 			return nil, nil, errors.New(failureText(t.Name, err))
@@ -209,7 +217,13 @@ func flagPartial(res *mcp.CallToolResult, out any) *mcp.CallToolResult {
 // returns image content), rendering its handler errors with failureText and
 // giving it a flood-wait budget like AddTool does.
 func AddContentTool[In any](s *mcp.Server, t *mcp.Tool, h mcp.ToolHandlerFor[In, any]) {
-	mcp.AddTool(s, t, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, t, func(ctx context.Context, req *mcp.CallToolRequest, in In) (res *mcp.CallToolResult, out any, retErr error) {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.ErrorContext(ctx, "tool handler panicked", "tool", t.Name, "panic", r, "stack", string(debug.Stack()))
+				res, out, retErr = nil, nil, fmt.Errorf("%s failed due to an internal error (server bug)", t.Name)
+			}
+		}()
 		res, out, err := h(tgclient.WithWaitBudget(ctx), req, in)
 		if err != nil {
 			return nil, nil, errors.New(failureText(t.Name, err))
@@ -402,7 +416,7 @@ func parseRegularRef(field, s, verb string) (int, *mcp.CallToolResult) {
 }
 
 // parseFutureSchedule parses a schedule_at value, which must be an RFC3339
-// timestamp in the future.
+// timestamp in the future and within Telegram's 32-bit Unix timestamp range.
 func parseFutureSchedule(scheduleAt string) (time.Time, *mcp.CallToolResult) {
 	t, err := time.Parse(time.RFC3339, scheduleAt)
 	if err != nil {
@@ -410,6 +424,9 @@ func parseFutureSchedule(scheduleAt string) (time.Time, *mcp.CallToolResult) {
 	}
 	if !t.After(time.Now()) {
 		return time.Time{}, ErrResult("schedule_at must be in the future")
+	}
+	if _, err := tgid.UnixTimeFrom(t); err != nil {
+		return time.Time{}, ErrResult(fmt.Sprintf("invalid schedule_at %q: %v", scheduleAt, err))
 	}
 	return t, nil
 }
