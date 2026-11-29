@@ -111,6 +111,13 @@ func userLogger(base *slog.Logger, user *authsrv.UserIdentity) *slog.Logger {
 func (s *Server) userAssemblyBuilder() userHandlerBuilder {
 	return func(ctx context.Context, user *authsrv.UserIdentity) (pooledAssembly, error) {
 		logger := userLogger(s.logger, user)
+		state, err := sessionstore.CheckSession(ctx, s.opts.SessionStore, user.ID, user.SessionID)
+		if err != nil {
+			return nil, fmt.Errorf("checking stored session for user %s: %w", user.ID, err)
+		}
+		if state != sessionstore.SessionPresent {
+			return nil, fmt.Errorf("stored session for user %s is not active (%v): %w", user.ID, state, tgclient.ErrSessionUnauthorized)
+		}
 		running, err := tgclient.StartClient(ctx, s.opts.Config, s.opts.SessionStore.Session(user.ID, user.SessionID, user.SessionKey), logger)
 		if err != nil {
 			if errors.Is(err, sessionstore.ErrCorruptSession) {
@@ -142,21 +149,33 @@ func (s *Server) runHTTPWithAuth(ctx context.Context) (retErr error) {
 	}()
 
 	wwwAuthenticate := fmt.Sprintf("Bearer resource_metadata=%q", s.opts.Auth.IssuerURL+authsrv.ProtectedResourceMetadataPath)
-	pool := newUserPool(ctx, s.userAssemblyBuilder(), s.opts.SessionStore.Delete, wwwAuthenticate, s.logger)
+	// Detach the pool's lifetime from the shutdown signal so accepted HTTP
+	// requests draining during httpDrainTimeout keep live assemblies and
+	// dropRefusedSession contexts until serveHTTP returns.
+	poolCtx, cancelPool := context.WithCancel(context.WithoutCancel(ctx))
+	pool := newUserPool(poolCtx, s.userAssemblyBuilder(), s.opts.SessionStore.Delete, wwwAuthenticate, s.logger)
+	janitorDone := make(chan struct{})
 	defer func() {
+		cancelPool()
+		<-janitorDone
 		if closeErr := pool.Close(); closeErr != nil {
 			s.logger.Warn("failed to close user pool", "err", closeErr)
 		}
 	}()
 	as, err := authsrv.New(s.opts.Auth, s.logger, s.opts.SessionStore, s.startLogin, pool.EvictSession)
 	if err != nil {
+		close(janitorDone)
 		return fmt.Errorf("building auth server: %w", err)
 	}
 	defer as.Close()
 	if err := as.Start(ctx); err != nil {
+		close(janitorDone)
 		return fmt.Errorf("starting auth server: %w", err)
 	}
-	go pool.janitor(ctx)
+	go func() {
+		defer close(janitorDone)
+		pool.janitor(poolCtx)
+	}()
 
 	s.logger.Info("starting with per-user Telegram authentication", "issuer", s.opts.Auth.IssuerURL)
 	mux := buildAuthMux(as, s.opts.Auth.IssuerURL, pool)

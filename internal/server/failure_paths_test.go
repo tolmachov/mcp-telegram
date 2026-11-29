@@ -35,6 +35,14 @@ func (s *assemblyLoadFailure) Session(tgid.UserID, string, []byte) session.Stora
 	return sessionstoretest.FailingSession{Err: s.loadErr}
 }
 
+func (s *assemblyLoadFailure) Exists(context.Context, tgid.UserID, string) (bool, error) {
+	return true, nil
+}
+
+func (s *assemblyLoadFailure) Revoked(context.Context, tgid.UserID, string) (bool, error) {
+	return false, nil
+}
+
 func (s *assemblyLoadFailure) Delete(_ context.Context, _ tgid.UserID, sid string) error {
 	s.deleted = append(s.deleted, sid)
 	return s.deleteErr

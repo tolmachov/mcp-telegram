@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -21,8 +22,11 @@ const (
 	httpDrainTimeout = 5 * time.Second
 )
 
-func streamableHTTPOptions() *mcp.StreamableHTTPOptions {
-	return &mcp.StreamableHTTPOptions{SessionTimeout: mcpSessionTimeout}
+func streamableHTTPOptions(logger *slog.Logger) *mcp.StreamableHTTPOptions {
+	return &mcp.StreamableHTTPOptions{
+		SessionTimeout: mcpSessionTimeout,
+		Logger:         logger,
+	}
 }
 
 // withRequestLimits bounds both memory consumed by a single request and the
@@ -45,14 +49,10 @@ func withRequestLimits(next http.Handler) http.Handler {
 }
 
 // withCrossOriginProtection wraps an MCP handler in the stdlib cross-origin
-// protection.
-//
-// go-sdk v1.6.0 disabled built-in cross-origin protection by default
-// (previously on, now gated behind the enableoriginverification MCPGODEBUG
-// flag until v1.8.0). Restore it explicitly via the stdlib middleware so the
-// HTTP transport is not exposed to DNS-rebinding / cross-origin attacks.
-// Re-evaluate this when upgrading go-sdk past v1.8.0, where the built-in
-// protection returns and this middleware may become redundant.
+// protection. go-sdk v1.8.0 deprecated its built-in CrossOriginProtection
+// option for wrapping the handler directly with
+// http.NewCrossOriginProtection(), so this middleware is required to block
+// cross-origin and DNS-rebinding requests.
 func withCrossOriginProtection(handler http.Handler) http.Handler {
 	protection := http.NewCrossOriginProtection()
 	return protection.Handler(handler)

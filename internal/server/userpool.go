@@ -60,8 +60,12 @@ const (
 
 var initializeRate = rate.Every(time.Minute / 10)
 
-// errPoolFull is returned when the pool is at capacity with no idle entry.
+// errPoolFull is returned when the pool is at global capacity with no idle entry.
 var errPoolFull = errors.New("user pool is full")
+
+// errUserCapFull is returned when a single account has reached userPoolMaxPerUser
+// with no idle entry to evict.
+var errUserCapFull = errors.New("per-account assembly cap reached")
 
 // pooledAssembly is one authorization's assembly as the pool serves it;
 // *assembly is the production one. It owns its Telegram client.
@@ -152,17 +156,21 @@ type userPool struct {
 	wwwAuthenticate string
 	wake            chan struct{}
 	// closing tracks the assemblies being closed off the request path; Close
-	// waits for them. closed (under mu) makes closeAssembly close in place
-	// once Close has started, so no close is added to closing after Close
-	// began waiting.
-	closing sync.WaitGroup
-	closed  bool
+	// waits for them. closingByKey serialises teardown per (userID, sid) so a
+	// replacement StartClient never runs concurrently with the previous client
+	// on the same auth_key (which would trip Telegram's AUTH_KEY_DUPLICATED).
+	// closed (under mu) makes closeAssembly close in place once Close has
+	// started, so no close is added to closing after Close began waiting.
+	closingByKey map[poolKey]chan struct{}
+	closing      sync.WaitGroup
+	closed       bool
 }
 
 func newUserPool(baseCtx context.Context, build userHandlerBuilder, dropSession sessionDropper, wwwAuthenticate string, logger *slog.Logger) *userPool {
 	return &userPool{
 		entries:           map[poolKey]*userEntry{},
 		retired:           map[*userEntry]struct{}{},
+		closingByKey:      map[poolKey]chan struct{}{},
 		initializeLimiter: keyedlimit.New[tgid.UserID](initializeRate, initializeBurst),
 		build:             build,
 		dropSession:       dropSession,
@@ -203,6 +211,11 @@ func (p *userPool) serveUser(w http.ResponseWriter, r *http.Request, user *auths
 		defer p.release(entry)
 	}
 	switch {
+	case errors.Is(err, errUserCapFull):
+		p.logger.Warn("per-account user pool cap reached, rejecting request", "user", user.ID, "cap", userPoolMaxPerUser)
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "server is at capacity, retry later", http.StatusServiceUnavailable)
+		return
 	case errors.Is(err, errPoolFull):
 		p.logger.Warn("user pool at capacity, rejecting request", "user", user.ID, "cap", userPoolMaxUsers)
 		w.Header().Set("Retry-After", "60")
@@ -243,8 +256,7 @@ func (p *userPool) entryFor(ctx context.Context, user *authsrv.UserIdentity) (*u
 	key := poolKeyFor(user)
 	for {
 		type eviction struct {
-			key    poolKey
-			closer io.Closer
+			pc     *pendingClose
 			reason string
 		}
 		var evictions []eviction
@@ -258,10 +270,11 @@ func (p *userPool) entryFor(ctx context.Context, user *authsrv.UserIdentity) (*u
 					// holder leaves) and act on why it stopped. Only a session
 					// Telegram refused forces a re-login; anything else — a
 					// dropped connection, a transport failure — is rebuilt on
-					// the same session.
-					closer := p.evictLocked(e, false)
+					// the same session once any active teardown finishes.
+					pc := p.evictLocked(e, false)
 					p.mu.Unlock()
-					p.closeAssembly(key, closer)
+					p.closeAssembly(pc)
+					p.signalJanitor()
 					if errors.Is(dead, tgclient.ErrSessionUnauthorized) {
 						p.dropRefusedSession(key, dead)
 						return nil, fmt.Errorf("pooled Telegram client stopped: %w", dead)
@@ -294,32 +307,46 @@ func (p *userPool) entryFor(ctx context.Context, user *authsrv.UserIdentity) (*u
 			return e, nil
 		}
 
+		// Wait for any in-flight teardown of the same (userID, sid) to finish
+		// before starting a replacement Telegram client on the same auth_key.
+		if prevDone := p.closingByKey[key]; prevDone != nil {
+			p.mu.Unlock()
+			select {
+			case <-prevDone:
+				continue
+			case <-ctx.Done():
+				return nil, fmt.Errorf("waiting for previous user assembly teardown: %w", ctx.Err())
+			}
+		}
+
 		if p.countForUserLocked(user.ID) >= userPoolMaxPerUser {
-			ek, closer, ok := p.takeOneEvictableLocked(func(k poolKey) bool { return k.id == user.ID })
+			pc, ok := p.takeOneEvictableLocked(func(k poolKey) bool { return k.id == user.ID })
 			if !ok {
 				p.mu.Unlock()
-				return nil, errPoolFull
+				return nil, errUserCapFull
 			}
-			evictions = append(evictions, eviction{ek, closer, "evicted account's own least-recently-used assembly (per-account cap)"})
+			evictions = append(evictions, eviction{pc, "evicted account's own least-recently-used assembly (per-account cap)"})
 		}
 		if len(p.entries) >= userPoolMaxUsers {
-			ek, closer, ok := p.takeOneEvictableLocked(nil)
+			pc, ok := p.takeOneEvictableLocked(nil)
 			if !ok {
 				p.mu.Unlock()
 				for _, ev := range evictions {
-					p.closeAssembly(ev.key, ev.closer)
+					p.closeAssembly(ev.pc)
 				}
 				return nil, errPoolFull
 			}
-			evictions = append(evictions, eviction{ek, closer, "evicted least-recently-used user assembly to make room"})
+			evictions = append(evictions, eviction{pc, "evicted least-recently-used user assembly to make room"})
 		}
 		e := &userEntry{key: key, ready: make(chan struct{}), state: entryBuilding, inflight: 1, lastUsed: p.now()}
 		p.entries[key] = e
 		p.mu.Unlock()
 
 		for _, ev := range evictions {
-			p.logger.Info(ev.reason, "user", ev.key.id, "session", ev.key.sid)
-			p.closeAssembly(ev.key, ev.closer)
+			if ev.pc != nil {
+				p.logger.Info(ev.reason, "user", ev.pc.key.id, "session", ev.pc.key.sid)
+			}
+			p.closeAssembly(ev.pc)
 		}
 		if err := p.runBuild(e, user); err != nil {
 			return e, err
@@ -404,12 +431,12 @@ func (p *userPool) release(e *userEntry) {
 	if e.inflight > 0 {
 		e.inflight--
 	}
-	var closer io.Closer
+	var pc *pendingClose
 	if e.inflight == 0 && e.state == entryDraining {
-		closer = p.finalizeLocked(e)
+		pc = p.finalizeLocked(e)
 	}
 	p.mu.Unlock()
-	p.closeAssembly(e.key, closer)
+	p.closeAssembly(pc)
 }
 
 func (p *userPool) size() int {
@@ -423,21 +450,20 @@ func (p *userPool) size() int {
 // none qualifies. The caller closes the entry outside the pool lock. One helper
 // serves both the global cap (want nil) and the per-account cap (want = same
 // user), so the LRU scan invariant lives in exactly one place.
-func (p *userPool) takeOneEvictableLocked(want func(poolKey) bool) (poolKey, io.Closer, bool) {
-	var oldestKey poolKey
+func (p *userPool) takeOneEvictableLocked(want func(poolKey) bool) (*pendingClose, bool) {
 	var oldest *userEntry
 	for k, e := range p.entries {
 		if e.state != entryActive || e.inflight != 0 || (want != nil && !want(k)) {
 			continue
 		}
 		if oldest == nil || e.lastUsed.Before(oldest.lastUsed) {
-			oldestKey, oldest = k, e
+			oldest = e
 		}
 	}
 	if oldest == nil {
-		return poolKey{}, nil, false
+		return nil, false
 	}
-	return oldestKey, p.evictLocked(oldest, false), true
+	return p.evictLocked(oldest, false), true
 }
 
 // countForUserLocked returns how many entries belong to one account.
@@ -461,9 +487,9 @@ func (p *userPool) EvictSession(userID tgid.UserID, sid string) {
 	key := poolKey{id: userID, sid: sid}
 	p.mu.Lock()
 	e := p.entries[key]
-	closer := p.evictLocked(e, false)
+	pc := p.evictLocked(e, false)
 	p.mu.Unlock()
-	p.closeAssembly(key, closer)
+	p.closeAssembly(pc)
 	p.signalJanitor()
 }
 
@@ -523,34 +549,47 @@ func (p *userPool) nextSweepDelay() time.Duration {
 // client) runs in the background, so a slow close cannot stall the janitor
 // or other requests.
 func (p *userPool) evictIdle() {
-	type victim struct {
-		key    poolKey
-		closer io.Closer
-	}
-	var victims []victim
+	var victims []*pendingClose
 
 	p.mu.Lock()
 	now := p.now()
 	cutoff := now.Add(-userPoolIdleTTL)
-	for k, e := range p.entries {
+	for _, e := range p.entries {
 		if e.state == entryActive && e.inflight == 0 && e.lastUsed.Before(cutoff) {
-			victims = append(victims, victim{k, p.evictLocked(e, false)})
+			if pc := p.evictLocked(e, false); pc != nil {
+				victims = append(victims, pc)
+			}
 		}
 	}
 	for e := range p.retired {
 		if e.state == entryDraining && !e.evictDeadline.IsZero() && !now.Before(e.evictDeadline) {
-			victims = append(victims, victim{e.key, p.finalizeLocked(e)})
+			if pc := p.finalizeLocked(e); pc != nil {
+				victims = append(victims, pc)
+			}
 		}
 	}
 	p.mu.Unlock()
 
-	for _, v := range victims {
-		p.logger.Info("evicted user assembly", "user", v.key.id, "session", v.key.sid)
-		p.closeAssembly(v.key, v.closer)
+	for _, pc := range victims {
+		p.logger.Info("evicted user assembly", "user", pc.key.id, "session", pc.key.sid)
+		p.closeAssembly(pc)
 	}
 }
 
-func (p *userPool) evictLocked(e *userEntry, force bool) io.Closer {
+// pendingClose carries an evicted assembly together with the teardown barrier
+// registered atomically under p.mu when the entry was removed from p.entries.
+// Registering the barrier under the same lock eliminates any window where a
+// concurrent acquire for the same (userID, sid) could start a replacement
+// client before the evicted client finishes closing.
+type pendingClose struct {
+	key    poolKey
+	closer io.Closer
+	prev   chan struct{}
+	done   chan struct{}
+	async  bool
+}
+
+func (p *userPool) evictLocked(e *userEntry, force bool) *pendingClose {
 	if e == nil || e.state == entryClosed || e.state == entryFailed {
 		return nil
 	}
@@ -580,43 +619,72 @@ func (p *userPool) evictLocked(e *userEntry, force bool) io.Closer {
 	return nil
 }
 
-func (p *userPool) finalizeLocked(e *userEntry) io.Closer {
+func (p *userPool) finalizeLocked(e *userEntry) *pendingClose {
 	if e == nil || e.state == entryClosed {
 		return nil
 	}
 	e.state = entryClosed
 	delete(p.retired, e)
-	return e.asm
+	if e.asm == nil {
+		return nil
+	}
+	done := make(chan struct{})
+	prev := p.closingByKey[e.key]
+	p.closingByKey[e.key] = done
+	async := !p.closed
+	if async {
+		p.closing.Add(1)
+	}
+	return &pendingClose{
+		key:    e.key,
+		closer: e.asm,
+		prev:   prev,
+		done:   done,
+		async:  async,
+	}
+}
+
+// finishClose runs the actual Close outside p.mu, after any prior teardown for
+// the same key has completed, and clears the teardown barrier on exit.
+func (p *userPool) finishClose(pc *pendingClose) error {
+	defer func() {
+		p.mu.Lock()
+		if p.closingByKey[pc.key] == pc.done {
+			delete(p.closingByKey, pc.key)
+		}
+		p.mu.Unlock()
+		close(pc.done)
+	}()
+	if pc.prev != nil {
+		<-pc.prev
+	}
+	if err := pc.closer.Close(); err != nil {
+		return fmt.Errorf("closing user assembly: %w", err)
+	}
+	return nil
 }
 
 // closeAssembly closes an evicted assembly in the background: disconnecting
 // its Telegram client can take a while, and the request that evicted it must
 // not wait for that. Close waits for every close started here. Once Close has
 // begun, a straggler (a build that finished after it) closes in place.
-func (p *userPool) closeAssembly(key poolKey, closer io.Closer) {
-	if closer == nil {
+func (p *userPool) closeAssembly(pc *pendingClose) {
+	if pc == nil {
 		return
 	}
-	p.mu.Lock()
-	closed := p.closed
-	if !closed {
-		p.closing.Add(1)
+	run := func() {
+		if err := p.finishClose(pc); err != nil {
+			p.logger.Warn("closing evicted user assembly failed", "user", pc.key.id, "session", pc.key.sid, "err", err)
+		}
 	}
-	p.mu.Unlock()
-	if closed {
-		p.closeLogged(key, closer)
+	if !pc.async {
+		run()
 		return
 	}
 	go func() {
 		defer p.closing.Done()
-		p.closeLogged(key, closer)
+		run()
 	}()
-}
-
-func (p *userPool) closeLogged(key poolKey, closer io.Closer) {
-	if err := closer.Close(); err != nil {
-		p.logger.Warn("closing evicted user assembly failed", "user", key.id, "session", key.sid, "err", err)
-	}
 }
 
 // Close tears down every pooled assembly and waits for the evicted ones still
@@ -635,17 +703,17 @@ func (p *userPool) Close() error {
 		all[e] = struct{}{}
 	}
 	p.entries = map[poolKey]*userEntry{}
-	var closers []io.Closer
+	var closers []*pendingClose
 	for e := range all {
-		if closer := p.evictLocked(e, true); closer != nil {
-			closers = append(closers, closer)
+		if pc := p.evictLocked(e, true); pc != nil {
+			closers = append(closers, pc)
 		}
 	}
 	p.mu.Unlock()
 
 	var errs []error
-	for _, closer := range closers {
-		if err := closer.Close(); err != nil {
+	for _, pc := range closers {
+		if err := p.finishClose(pc); err != nil {
 			errs = append(errs, err)
 		}
 	}
