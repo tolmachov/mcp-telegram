@@ -177,17 +177,15 @@ func (s *Summarizer) Summarize(ctx context.Context, msgProvider *messages.Provid
 }
 
 // estimateTokens provides a rough token estimate for encoded text.
-// Uses the common approximation of ~4 bytes per token for English
-// but adjusts for other languages that may have different ratios.
+// Uses ~4 bytes per token for ASCII/Latin text and ~1 token per rune for
+// multi-byte scripts (e.g. CJK, Cyrillic) where tokenisers emit 1-2 tokens
+// per character.
 func estimateTokens(text []byte) int {
-	// Rough approximation: ~4 bytes per token for English
-	// For non-ASCII text (like Cyrillic, CJK), tokens can be ~1-2 chars
 	byteCount := len(text)
 	runeCount := utf8.RuneCount(text)
 
-	// If there are many multi-byte characters, use a lower ratio
 	if byteCount > runeCount*2 {
-		return runeCount / 2
+		return runeCount
 	}
 	return byteCount / 4
 }

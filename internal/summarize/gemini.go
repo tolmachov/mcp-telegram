@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -34,9 +35,7 @@ func NewGeminiProvider(apiKey, model string) *GeminiProvider {
 	return &GeminiProvider{
 		apiKey: apiKey,
 		model:  model,
-		client: &http.Client{
-			Timeout: 10 * time.Minute,
-		},
+		client: newProviderHTTPClient(10 * time.Minute),
 	}
 }
 
@@ -90,9 +89,9 @@ func (p *GeminiProvider) Summarize(ctx context.Context, req Request) (string, er
 		},
 	}
 
-	url := fmt.Sprintf(geminiAPIURLFormat, p.model)
+	endpoint := fmt.Sprintf(geminiAPIURLFormat, url.PathEscape(p.model))
 	var geminiResp geminiResponse
-	if err := postJSON(ctx, p.client, "gemini", url, map[string]string{
+	if err := postJSON(ctx, p.client, "gemini", endpoint, map[string]string{
 		"x-goog-api-key": p.apiKey,
 	}, reqBody, &geminiResp); err != nil {
 		return "", err

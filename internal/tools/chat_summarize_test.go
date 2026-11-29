@@ -16,7 +16,7 @@ import (
 // TestChatSummarizeBuildResult covers the (result, err) → response branching:
 // success, not-configured, salvaged-partial, and total failure.
 func TestChatSummarizeBuildResult(t *testing.T) {
-	summarizer, err := summarize.New(summarize.Config{Provider: summarize.ProviderOllama, OllamaURL: "http://127.0.0.1:11434", BatchTokens: 1})
+	summarizer, err := summarize.New(summarize.Config{Provider: summarize.ProviderOllama, Model: "llama3.2", OllamaURL: "http://127.0.0.1:11434", BatchTokens: 1})
 	require.NoError(t, err)
 	h := &ChatSummarizeHandler{summarizer: summarizer}
 	in := SummarizeChatInput{ChatID: 7, Goal: "key points", Period: "week"}

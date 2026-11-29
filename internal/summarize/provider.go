@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -88,6 +89,13 @@ func (c Config) providerFor() (Provider, error) {
 		if c.OllamaURL == "" {
 			return nil, fmt.Errorf("MCP_SUMMARIZE_OLLAMA_URL is required when using --summarize-provider=ollama")
 		}
+		u, err := url.Parse(c.OllamaURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, fmt.Errorf("invalid MCP_SUMMARIZE_OLLAMA_URL %q: must be an http or https URL with a host", c.OllamaURL)
+		}
+		if strings.TrimSpace(c.Model) == "" {
+			return nil, fmt.Errorf("--summarize-model (MCP_SUMMARIZE_MODEL) is required when using --summarize-provider=ollama")
+		}
 		return NewOllamaProvider(c.OllamaURL, c.Model), nil
 	case ProviderAnthropic:
 		key, err := requiredKey(c.AnthropicAPIKey, "MCP_SUMMARIZE_ANTHROPIC_API_KEY", c.Provider)
@@ -134,10 +142,32 @@ func errBodySnippet(body []byte) string {
 	return fmt.Sprintf("%s... (truncated %d bytes)", body[:errBodySnippetMax], len(body)-errBodySnippetMax)
 }
 
+// newProviderHTTPClient returns an http.Client that refuses cross-origin
+// redirects so API key headers (x-api-key, x-goog-api-key) are never forwarded
+// to an unexpected host.
+func newProviderHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			prev := via[len(via)-1].URL
+			if req.URL.Scheme != prev.Scheme || !strings.EqualFold(req.URL.Host, prev.Host) {
+				return fmt.Errorf("refusing cross-origin redirect from %s://%s to %s://%s", prev.Scheme, prev.Host, req.URL.Scheme, req.URL.Host)
+			}
+			return nil
+		},
+	}
+}
+
 // httpMaxResponseBytes bounds how much of a provider response body we read into
 // memory. Provider APIs occasionally return large HTML error pages; the limit
 // keeps a pathological response from bloating memory.
-const httpMaxResponseBytes = 10 << 20
+const (
+	httpMaxResponseBytes = 10 << 20
+	maxRetryDelay        = 30 * time.Second
+)
 
 // postJSON marshals reqBody as JSON, POSTs it to url with Content-Type plus the
 // given headers, and unmarshals a 200 response into respBody. It is the shared
@@ -169,7 +199,7 @@ func postJSON(ctx context.Context, client *http.Client, providerName, url string
 		if err != nil {
 			return fmt.Errorf("sending request: %w", err)
 		}
-		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, httpMaxResponseBytes))
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, httpMaxResponseBytes+1))
 		if closeErr := resp.Body.Close(); closeErr != nil {
 			slog.Debug("summarize: response body close failed", "provider", providerName, "err", closeErr)
 		}
@@ -178,6 +208,9 @@ func postJSON(ctx context.Context, client *http.Client, providerName, url string
 		}
 
 		if resp.StatusCode == http.StatusOK {
+			if len(raw) > httpMaxResponseBytes {
+				return fmt.Errorf("%s response exceeded %d bytes", providerName, httpMaxResponseBytes)
+			}
 			if err := json.Unmarshal(raw, respBody); err != nil {
 				return fmt.Errorf("unmarshalling response: %w", err)
 			}
@@ -200,18 +233,21 @@ func retryableProviderStatus(status int) bool {
 }
 
 func retryDelay(retryAfter string, attempt int) time.Duration {
-	if seconds, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && seconds >= 0 {
+	if seconds, err := strconv.ParseInt(strings.TrimSpace(retryAfter), 10, 64); err == nil && seconds >= 0 {
+		if seconds >= int64(maxRetryDelay/time.Second) {
+			return maxRetryDelay
+		}
 		return time.Duration(seconds) * time.Second
 	}
 	if when, err := http.ParseTime(retryAfter); err == nil {
 		if delay := time.Until(when); delay > 0 {
-			return delay
+			return min(delay, maxRetryDelay)
 		}
 	}
 	base := 200 * time.Millisecond * time.Duration(1<<(attempt-1))
 	// Small bounded jitter prevents synchronised retries without introducing a
 	// shared pseudo-random generator into request handling.
-	return base + time.Duration(time.Now().UnixNano()%int64(100*time.Millisecond))
+	return min(base+time.Duration(time.Now().UnixNano()%int64(100*time.Millisecond)), maxRetryDelay)
 }
 
 func waitForRetry(ctx context.Context, delay time.Duration) error {
