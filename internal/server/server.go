@@ -163,7 +163,10 @@ func newServer(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("server.New: %w", err)
 	}
-	logFormat := opts.LogFormat
+	logFormat, err := logging.ParseFormat(opts.LogFormat)
+	if err != nil {
+		return nil, fmt.Errorf("server.New: %w", err)
+	}
 	if logFormat == "" {
 		// Default to structured JSON over HTTP (Cloud Logging), human text on
 		// stdio/local.

@@ -15,15 +15,41 @@ import (
 	"log/slog"
 	"path"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
 
+// Format is a validated log output format accepted by NewHandler and --log-format.
+type Format string
+
 // Log format names accepted by NewHandler and the --log-format flag.
 const (
-	FormatJSON = "json"
-	FormatText = "text"
+	FormatJSON Format = "json"
+	FormatText Format = "text"
 )
+
+// ParseFormat maps a format name to a Format. An empty name yields "" so the
+// caller can apply its transport-specific default; any other unrecognised value
+// returns an error instead of silently falling back to text.
+func ParseFormat(name string) (Format, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "":
+		return "", nil
+	case string(FormatJSON):
+		return FormatJSON, nil
+	case string(FormatText):
+		return FormatText, nil
+	default:
+		return "", &formatError{name}
+	}
+}
+
+type formatError struct{ name string }
+
+func (e *formatError) Error() string {
+	return "unknown log format: " + strconv.Quote(e.name) + " (expected json or text)"
+}
 
 // GCP structured-logging field names. Cloud Logging maps these special keys
 // into the LogEntry (severity, timestamp) and Error Reporting groups errors
@@ -65,22 +91,32 @@ func (e *parseError) Error() string { return "unknown log level: " + strconv.Quo
 
 // NewHandler builds the slog handler for the given format. service/version are
 // attached to every JSON record as serviceContext so Error Reporting can group
-// by service; they are ignored in text mode. An unknown format falls back to
-// text.
-func NewHandler(w io.Writer, format string, level slog.Leveler, service, version string) slog.Handler {
+// by service; they are ignored in text mode.
+func NewHandler(w io.Writer, format Format, level slog.Leveler, service, version string) slog.Handler {
 	if format == FormatJSON {
 		base := slog.NewJSONHandler(w, &slog.HandlerOptions{
 			Level:       level,
 			ReplaceAttr: gcpReplaceAttr,
 		})
-		return &gcpHandler{Handler: base, service: service, version: version}
+		return &gcpHandler{
+			root: base.WithAttrs([]slog.Attr{
+				slog.Group(fieldServiceContext,
+					slog.String("service", service),
+					slog.String("version", version),
+				),
+			}),
+		}
 	}
 	return slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})
 }
 
-// gcpReplaceAttr renames the built-in slog keys to the GCP special keys and
-// maps slog levels to GCP severity strings.
-func gcpReplaceAttr(_ []string, a slog.Attr) slog.Attr {
+// gcpReplaceAttr renames the built-in top-level slog keys to the GCP special
+// keys and maps slog levels to GCP severity strings. Nested group attributes
+// are left untouched.
+func gcpReplaceAttr(groups []string, a slog.Attr) slog.Attr {
+	if len(groups) > 0 {
+		return a
+	}
 	switch a.Key {
 	case slog.TimeKey:
 		a.Key = fieldTime
@@ -109,41 +145,100 @@ func gcpSeverity(l slog.Level) string {
 	}
 }
 
-// gcpHandler wraps the JSON handler to attach serviceContext to every record
+// groupFrame captures one WithGroup level together with the WithAttrs added
+// while that group was the innermost active group, so nested WithGroup calls
+// never shift earlier attributes into deeper groups.
+type groupFrame struct {
+	name  string
+	attrs []slog.Attr
+}
+
+// gcpHandler wraps the JSON handler so serviceContext (pre-attached on root)
 // and, for error-level records, the Error-Reporting @type plus sourceLocation
-// so failures surface in GCP Error Reporting.
+// always land at the JSON root — even when callers use WithGroup.
 type gcpHandler struct {
-	slog.Handler
-	service string
-	version string
+	root   slog.Handler
+	groups []groupFrame
+}
+
+func (h *gcpHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.root.Enabled(ctx, level)
 }
 
 func (h *gcpHandler) Handle(ctx context.Context, r slog.Record) error {
-	r = r.Clone()
-	r.AddAttrs(slog.Group(fieldServiceContext,
-		slog.String("service", h.service),
-		slog.String("version", h.version),
-	))
+	out := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
 	if r.Level >= slog.LevelError {
-		r.AddAttrs(slog.String(fieldType, reportedErrorType))
+		out.AddAttrs(slog.String(fieldType, reportedErrorType))
 		if loc := sourceLocation(r.PC); loc.file != "" {
-			r.AddAttrs(slog.Group(fieldSourceLocation,
+			out.AddAttrs(slog.Group(fieldSourceLocation,
 				slog.String("file", loc.file),
 				slog.Int("line", loc.line),
 				slog.String("function", loc.function),
 			))
 		}
 	}
+	if len(h.groups) == 0 {
+		r.Attrs(func(a slog.Attr) bool {
+			out.AddAttrs(a)
+			return true
+		})
+	} else {
+		var recordAttrs []any
+		r.Attrs(func(a slog.Attr) bool {
+			recordAttrs = append(recordAttrs, a)
+			return true
+		})
+		var nested *slog.Attr
+		for i := len(h.groups) - 1; i >= 0; i-- {
+			frame := h.groups[i]
+			items := make([]any, 0, len(frame.attrs)+len(recordAttrs)+1)
+			for _, a := range frame.attrs {
+				items = append(items, a)
+			}
+			if i == len(h.groups)-1 {
+				items = append(items, recordAttrs...)
+			} else if nested != nil {
+				items = append(items, *nested)
+			}
+			if len(items) > 0 {
+				g := slog.Group(frame.name, items...)
+				nested = &g
+			} else {
+				nested = nil
+			}
+		}
+		if nested != nil {
+			out.AddAttrs(*nested)
+		}
+	}
 	//nolint:wrapcheck // pass the underlying handler's error through unchanged.
-	return h.Handler.Handle(ctx, r)
+	return h.root.Handle(ctx, out)
 }
 
 func (h *gcpHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &gcpHandler{Handler: h.Handler.WithAttrs(attrs), service: h.service, version: h.version}
+	if len(attrs) == 0 {
+		return h
+	}
+	if len(h.groups) == 0 {
+		return &gcpHandler{root: h.root.WithAttrs(attrs)}
+	}
+	groups := slices.Clone(h.groups)
+	last := len(groups) - 1
+	groups[last].attrs = append(slices.Clip(groups[last].attrs), attrs...)
+	return &gcpHandler{
+		root:   h.root,
+		groups: groups,
+	}
 }
 
 func (h *gcpHandler) WithGroup(name string) slog.Handler {
-	return &gcpHandler{Handler: h.Handler.WithGroup(name), service: h.service, version: h.version}
+	if name == "" {
+		return h
+	}
+	return &gcpHandler{
+		root:   h.root,
+		groups: append(slices.Clip(h.groups), groupFrame{name: name}),
+	}
 }
 
 type srcLoc struct {
