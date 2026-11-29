@@ -184,6 +184,9 @@ func (h *MessageBackupHandler) handle(ctx context.Context, req *mcp.CallToolRequ
 
 	targetPath := in.Filepath
 	count := in.Limit
+	if count < 0 {
+		return ErrResult("limit must be >= 0 (0 = default 1000 when no date filters are set)."), nil, nil
+	}
 	fromStr := in.FromDate
 	toStr := in.ToDate
 
@@ -225,6 +228,9 @@ func (h *MessageBackupHandler) handle(ctx context.Context, req *mcp.CallToolRequ
 	if err := isPathAllowed(targetPath, allowedPaths); err != nil {
 		return ErrResult(err.Error()), nil, nil
 	}
+	if fi, err := os.Stat(targetPath); err == nil && fi.IsDir() {
+		return ErrResult(fmt.Sprintf("filepath %q is a directory, not a file", targetPath)), nil, nil
+	}
 
 	progress, stopProgress := startBackupProgress(ctx, req, fromDate, toDate, count)
 	defer stopProgress()
@@ -256,10 +262,21 @@ func (h *MessageBackupHandler) handle(ctx context.Context, req *mcp.CallToolRequ
 	// Format messages for backup using the messages package.
 	content := messages.FormatBatchForBackup(result.Messages)
 
+	// Re-verify sandbox containment immediately before creating directories or
+	// writing so a symlink swapped during the long FetchAll cannot escape.
+	if err := isPathAllowed(targetPath, allowedPaths); err != nil {
+		return nil, nil, failed(op, err)
+	}
+
 	// Ensure parent directory exists.
 	parentDir := filepath.Dir(targetPath)
 	if err := os.MkdirAll(parentDir, 0o700); err != nil {
 		return nil, nil, failed(op, fmt.Errorf("creating directory: %w", err))
+	}
+
+	// Re-verify after MkdirAll and write through the resolved parent path.
+	if err := isPathAllowed(targetPath, allowedPaths); err != nil {
+		return nil, nil, failed(op, err)
 	}
 
 	// Replace the destination atomically so a crash cannot leave a truncated
