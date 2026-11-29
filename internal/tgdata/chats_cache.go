@@ -3,6 +3,7 @@ package tgdata
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -200,13 +201,16 @@ func (c *ChatsCache) startLocked() *chatsFlight {
 // run performs the load for f on the cache's lifetime and publishes its
 // snapshot as the newest.
 func (c *ChatsCache) run(f *chatsFlight) {
-	ctx, cancel := context.WithTimeout(c.life, chatsLoadTimeout)
+	ctx, cancel := context.WithTimeout(tgclient.WithWaitBudget(c.life), chatsLoadTimeout)
 	defer cancel()
 	result, err := c.load(ctx, f.progress)
 	// A load the owner's end cut short fails with why it ended (e.g. the
 	// client stopping), not a bare cancellation.
 	if cause := context.Cause(c.life); err != nil && cause != nil {
 		err = fmt.Errorf("loading chats: %w", cause)
+	}
+	if err != nil && c.life.Err() == nil {
+		slog.Warn("chats cache load failed", "err", err)
 	}
 
 	c.mu.Lock()

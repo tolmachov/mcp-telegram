@@ -122,44 +122,54 @@ func newClient(ctx context.Context, cfg *Config, storage session.Storage, logger
 	return telegram.NewClient(cfg.APIID, cfg.APIHash, opts)
 }
 
-// Login performs interactive sign-in to Telegram
+// Login performs interactive sign-in to Telegram. If a previously stored
+// session is rejected by Telegram (401/406 expired, revoked, or duplicated),
+// it clears the dead local session and runs a fresh sign-in instead of failing.
 func Login(ctx context.Context, cfg *Config, phone string, in io.Reader, out io.Writer) error {
 	storage, err := NewSessionStorage()
 	if err != nil {
 		return fmt.Errorf("opening session storage: %w", err)
 	}
-	client := newClient(ctx, cfg, storage, slog.Default(), telegram.Options{})
+	runLogin := func() error {
+		client := newClient(ctx, cfg, storage, slog.Default(), telegram.Options{})
+		return client.Run(ctx, func(ctx context.Context) error {
+			status, err := client.Auth().Status(ctx)
+			if err != nil {
+				return fmt.Errorf("checking auth status: %w", err)
+			}
+			if status.Authorized {
+				_, _ = fmt.Fprintf(out, "Already logged in as %s\n", UserName(status.User))
+				return nil
+			}
 
-	err = client.Run(ctx, func(ctx context.Context) error {
-		status, err := client.Auth().Status(ctx)
-		if err != nil {
-			return fmt.Errorf("checking auth status: %w", err)
-		}
-		if status.Authorized {
-			_, _ = fmt.Fprintf(out, "Already logged in as %s\n", UserName(status.User))
+			flow := auth.NewFlow(
+				newUserAuthenticator(phone, in, out),
+				auth.SendCodeOptions{},
+			)
+			if err := flow.Run(ctx, client.Auth()); err != nil {
+				return fmt.Errorf("running auth flow: %w", err)
+			}
+
+			// The flow does not hand back the signed-in user, so this is the one
+			// place that has to ask for it.
+			user, err := client.Self(ctx)
+			if err != nil {
+				return fmt.Errorf("getting user info: %w", err)
+			}
+
+			_, _ = fmt.Fprintf(out, "Successfully logged in as %s\n", UserName(user))
+			_, _ = fmt.Fprintln(out, "You can now use the mcp-telegram server.")
+
 			return nil
+		})
+	}
+	err = runLogin()
+	if err != nil && isSessionRefusal(err) {
+		if delErr := storage.DeleteSession(); delErr != nil {
+			return fmt.Errorf("clearing refused session before re-login: %w", delErr)
 		}
-
-		flow := auth.NewFlow(
-			newUserAuthenticator(phone, in, out),
-			auth.SendCodeOptions{},
-		)
-		if err := flow.Run(ctx, client.Auth()); err != nil {
-			return fmt.Errorf("running auth flow: %w", err)
-		}
-
-		// The flow does not hand back the signed-in user, so this is the one
-		// place that has to ask for it.
-		user, err := client.Self(ctx)
-		if err != nil {
-			return fmt.Errorf("getting user info: %w", err)
-		}
-
-		_, _ = fmt.Fprintf(out, "Successfully logged in as %s\n", UserName(user))
-		_, _ = fmt.Fprintln(out, "You can now use the mcp-telegram server.")
-
-		return nil
-	})
+		err = runLogin()
+	}
 	if err != nil {
 		return fmt.Errorf("logging in: %w", err)
 	}
@@ -180,6 +190,10 @@ func Logout(ctx context.Context, cfg *Config, out io.Writer) error {
 		}
 		return nil
 	})
+	if isSessionRefusal(remoteErr) {
+		// Session is already revoked, expired, or never authorized on Telegram.
+		remoteErr = nil
+	}
 	// Delete the stored session after the client has stopped even when the
 	// remote logout failed (offline, revoked, or expired session). gotd
 	// persists session state while Run is active, so deleting inside the

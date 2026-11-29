@@ -234,11 +234,31 @@ func accountSuffix(account string) string {
 // terminal — so at least keep our own probes from stacking. The
 // authProbeTimeout ceiling on each one bounds how long a caller can queue
 // behind another.
-func (s *Server) authProbe(ctx context.Context) (account string, authorized bool, err error) {
-	s.probeMu.Lock()
-	defer s.probeMu.Unlock()
+type probeOutcome struct {
+	account    string
+	authorized bool
+}
 
-	return probeVerdict(s.connectLocal(ctx))
+func (s *Server) authProbe(ctx context.Context) (account string, authorized bool, err error) {
+	ch := s.probeGroup.DoChan("probe", func() (any, error) {
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), authProbeTimeout)
+		defer cancel()
+		acc, ok, err := probeVerdict(s.connectLocal(probeCtx))
+		if err != nil {
+			return nil, err
+		}
+		return probeOutcome{account: acc, authorized: ok}, nil
+	})
+	select {
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return "", false, res.Err
+		}
+		out := res.Val.(probeOutcome)
+		return out.account, out.authorized, nil
+	}
 }
 
 // probeVerdict turns a connectLocal outcome into the re-check's answer.

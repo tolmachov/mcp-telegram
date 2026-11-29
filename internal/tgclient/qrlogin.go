@@ -49,7 +49,13 @@ func LoginQR(ctx context.Context, cfg *Config, in io.Reader, out io.Writer) erro
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("checking existing session: %w", err)
+		if isSessionRefusal(err) {
+			if delErr := storage.DeleteSession(); delErr != nil {
+				return fmt.Errorf("clearing refused session before QR login: %w", delErr)
+			}
+		} else {
+			return fmt.Errorf("checking existing session: %w", err)
+		}
 	}
 	if authorized {
 		return nil

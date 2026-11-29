@@ -147,6 +147,8 @@ func floodWait(maxWait time.Duration, logger *slog.Logger) telegram.Middleware {
 					}
 					d = time.Second << unstated
 					unstated++
+				} else {
+					unstated = 0
 				}
 				waited, ok := budget.take(d, maxWait)
 				if !ok {

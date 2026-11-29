@@ -9,6 +9,9 @@ import (
 // UserName returns a formatted user identifier for display.
 // Priority: @username > "FirstName LastName" > "User#ID"
 func UserName(user *tg.User) string {
+	if user == nil {
+		return ""
+	}
 	if user.Username != "" {
 		return "@" + user.Username
 	}
