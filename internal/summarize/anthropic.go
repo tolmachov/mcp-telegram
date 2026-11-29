@@ -25,9 +25,7 @@ func NewAnthropicProvider(apiKey, model string) *AnthropicProvider {
 	return &AnthropicProvider{
 		apiKey: apiKey,
 		model:  model,
-		client: &http.Client{
-			Timeout: 3 * time.Minute,
-		},
+		client: newProviderHTTPClient(3 * time.Minute),
 	}
 }
 

@@ -85,6 +85,7 @@ func (h *ChatSummarizeHandler) handle(ctx context.Context, req *mcp.CallToolRequ
 	if in.ChatID == 0 {
 		return errChatIDRequired(), nil, nil
 	}
+	in.Goal = strings.TrimSpace(in.Goal)
 	if in.Goal == "" {
 		return ErrResult("goal is required"), nil, nil
 	}

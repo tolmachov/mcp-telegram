@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -17,11 +18,9 @@ type OllamaProvider struct {
 // NewOllamaProvider creates a new OllamaProvider.
 func NewOllamaProvider(baseURL, model string) *OllamaProvider {
 	return &OllamaProvider{
-		baseURL: baseURL,
+		baseURL: strings.TrimRight(baseURL, "/"),
 		model:   model,
-		client: &http.Client{
-			Timeout: 10 * time.Minute, // LLM inference can take a long time
-		},
+		client:  newProviderHTTPClient(10 * time.Minute), // LLM inference can take a long time
 	}
 }
 
@@ -58,6 +57,9 @@ func (p *OllamaProvider) Summarize(ctx context.Context, req Request) (string, er
 
 	if ollamaResp.Error != "" {
 		return "", fmt.Errorf("ollama error: %s", ollamaResp.Error)
+	}
+	if strings.TrimSpace(ollamaResp.Response) == "" {
+		return "", fmt.Errorf("ollama returned an empty response")
 	}
 
 	return ollamaResp.Response, nil
