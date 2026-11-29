@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -165,6 +166,9 @@ func TestGrantSweepDeletesUndecodableRecord(t *testing.T) {
 // read is left for the next sweep and reported in the error, without stalling
 // the sweep of the expired records after it.
 func TestGrantSweepSkipsUnreadableRecord(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod 000 does not block reads on Windows")
+	}
 	for name, b := range map[string]backend{"fs": newTestFS(t)} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
@@ -234,6 +238,9 @@ func (c *endsAfter) Err() error {
 // collected: a real failure before the cancellation comes back joined with
 // the context's error.
 func TestFSGrantSweepStopsMidListingKeepingFailures(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod 000 does not block reads on Windows")
+	}
 	fs := newTestFS(t)
 	now := time.Now()
 	store := Encrypted(fs, newCipher(t, testIssuer, newKey(t)))

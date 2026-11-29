@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/gotd/td/session"
@@ -43,9 +44,11 @@ func TestSessionStorageStoreSessionRoundTrips(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
 
-	info, err := os.Stat(target)
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(target)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
 }
 
 // TestLoadSessionReturnsNotFoundWhenMissing verifies that LoadSession returns
