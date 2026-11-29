@@ -463,9 +463,11 @@ func TestServeAssemblyTreatsHostCancelAsShutdown(t *testing.T) {
 }
 
 func TestStreamableHTTPOptionsCarrySessionTimeout(t *testing.T) {
-	opts := streamableHTTPOptions()
+	logger := slog.New(slog.DiscardHandler)
+	opts := streamableHTTPOptions(logger)
 	require.NotNil(t, opts)
 	assert.Equal(t, mcpSessionTimeout, opts.SessionTimeout)
+	assert.Equal(t, logger, opts.Logger)
 }
 
 func TestServerAuxiliaryLifecycleBranches(t *testing.T) {

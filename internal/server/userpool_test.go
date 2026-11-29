@@ -758,3 +758,52 @@ func TestUserPoolClosesEvictedAssemblyOffTheRequestPath(t *testing.T) {
 		t.Errorf("evicted assembly closed %d times, want 1", got)
 	}
 }
+
+// TestUserPoolTeardownBarrierAtomicWithEviction pins that evicting an entry
+// registers the per-key teardown barrier under the same mutex acquisition that
+// removes the entry from p.entries. Even before closeAssembly is called, a
+// concurrent acquire for the same (userID, sid) must wait until the evicted
+// assembly finishes closing rather than starting a second Telegram client.
+func TestUserPoolTeardownBarrierAtomicWithEviction(t *testing.T) {
+	var builds atomic.Int64
+	secondBuildStarted := make(chan struct{})
+	pool := newUserPool(t.Context(), func(_ context.Context, _ *authsrv.UserIdentity) (pooledAssembly, error) {
+		n := builds.Add(1)
+		if n == 2 {
+			close(secondBuildStarted)
+		}
+		return newFakeAssembly(func() {}, healthy), nil
+	}, unexpectedDrop(t), testWWWAuthenticate, slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { _ = pool.Close() })
+
+	if rec := poolRequest(t, pool, 1); rec.Code != http.StatusOK {
+		t.Fatalf("first request status = %d, want 200", rec.Code)
+	}
+
+	// Simulate the exact window between removing the entry under p.mu and
+	// running closeAssembly outside p.mu.
+	key := poolKey{id: 1, sid: ""}
+	pool.mu.Lock()
+	pc := pool.evictLocked(pool.entries[key], false)
+	pool.mu.Unlock()
+	if pc == nil {
+		t.Fatal("evictLocked returned nil pendingClose")
+	}
+
+	done := make(chan int, 1)
+	go func() { done <- poolRequest(t, pool, 1).Code }()
+
+	select {
+	case <-secondBuildStarted:
+		t.Fatal("replacement client started before evicted client finished closing")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	pool.closeAssembly(pc)
+	if code := <-done; code != http.StatusOK {
+		t.Fatalf("replacement request status = %d, want 200", code)
+	}
+	if got := builds.Load(); got != 2 {
+		t.Errorf("builds = %d, want 2", got)
+	}
+}

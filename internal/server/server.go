@@ -413,7 +413,7 @@ func (s *Server) buildAssembly(ctx context.Context, client telegramClient, logge
 	built := &assembly{
 		server:  srv,
 		client:  client,
-		handler: mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, streamableHTTPOptions()),
+		handler: mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, streamableHTTPOptions(logger)),
 		end:     end,
 		logger:  logger,
 	}
@@ -537,6 +537,14 @@ const pinnedWatchExitTimeout = 5 * time.Second
 // real correctness hazard, so it logs at Error, not Warn.
 func (a *assembly) Close() error {
 	a.end(errAssemblyClosed)
+	// Close every active MCP session (including standing HTTP SSE GET streams)
+	// so their jsonrpc2 goroutines and 10-minute session timers release
+	// immediately instead of leaking or pinning global HTTP request slots.
+	for ss := range a.server.Sessions() {
+		if err := ss.Close(); err != nil {
+			a.logger.Debug("closing MCP server session during assembly teardown failed", "err", err)
+		}
+	}
 	select {
 	case <-a.watchDone:
 	case <-time.After(pinnedWatchExitTimeout):
