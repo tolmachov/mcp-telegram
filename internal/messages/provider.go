@@ -13,6 +13,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/tolmachov/mcp-telegram/internal/tgclient"
+	"github.com/tolmachov/mcp-telegram/internal/tgid"
 )
 
 // Provider fetches messages from Telegram with a unified interface.
@@ -162,14 +163,16 @@ func historyOffsetDate(opts FetchOptions) time.Time {
 // helpers. Rounding up to the next whole second makes them exact for an integer
 // date s: s < t ⇔ s < ceil(t), and s >= t ⇔ s > ceil(t)-1.
 
-// telegramBefore converts an exclusive upper bound to max_date/offset_date.
+// telegramBefore converts an exclusive upper bound to max_date/offset_date,
+// clamping to Telegram's 32-bit Unix timestamp range.
 func telegramBefore(t time.Time) int {
-	return int(ceilUnix(t))
+	return tgid.ClampUnixTime(ceilUnix(t)).Int()
 }
 
-// telegramFromInclusive converts an inclusive lower bound to min_date.
+// telegramFromInclusive converts an inclusive lower bound to min_date,
+// clamping to Telegram's 32-bit Unix timestamp range.
 func telegramFromInclusive(t time.Time) int {
-	return int(ceilUnix(t) - 1)
+	return tgid.ClampUnixTime(ceilUnix(t) - 1).Int()
 }
 
 func ceilUnix(t time.Time) int64 {

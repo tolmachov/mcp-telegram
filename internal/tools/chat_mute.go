@@ -9,13 +9,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tolmachov/mcp-telegram/internal/tgclient"
+	"github.com/tolmachov/mcp-telegram/internal/tgid"
 )
 
 // muteForeverUntil is Telegram's sentinel value for "muted forever":
 // int32 max, i.e. ~year 2038 in Unix seconds. Passing this to
 // account.updateNotifySettings.mute_until pins the chat to permanently
 // muted until the user explicitly unmutes.
-const muteForeverUntil = 2147483647
+const muteForeverUntil = int(tgid.MaxUnixTime)
 
 // ChatMuteHandler handles the SetChatMute tool.
 type ChatMuteHandler struct {
@@ -76,7 +77,7 @@ func (h *ChatMuteHandler) handle(ctx context.Context, _ *mcp.CallToolRequest, in
 	case in.DurationSeconds == 0:
 		muteUntil = muteForeverUntil
 	default:
-		muteUntil = int(time.Now().Unix()) + in.DurationSeconds
+		muteUntil = tgid.MuteUntil(time.Now(), in.DurationSeconds).Int()
 	}
 	if _, err := tgclient.WithPeer(ctx, h.peers, in.ChatID, func(p tgclient.Peer) (bool, error) {
 		return h.peers.Client().AccountUpdateNotifySettings(ctx, &tg.AccountUpdateNotifySettingsRequest{
@@ -95,7 +96,7 @@ func (h *ChatMuteHandler) handle(ctx context.Context, _ *mcp.CallToolRequest, in
 		ChatID:          in.ChatID,
 		DurationSeconds: in.DurationSeconds,
 	}
-	if in.DurationSeconds == 0 {
+	if in.DurationSeconds == 0 || muteUntil == muteForeverUntil {
 		res.Forever = true
 	} else {
 		res.MutedUntil = formatUnixRFC3339(muteUntil)

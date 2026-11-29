@@ -2,6 +2,8 @@ package tools
 
 import (
 	"fmt"
+	"math"
+	"strings"
 
 	"github.com/tolmachov/mcp-telegram/internal/messages"
 )
@@ -61,8 +63,17 @@ func parseMessagePageCursor(raw, kind string) (messagePageCursor, error) {
 	if c.Kind != kind {
 		return messagePageCursor{}, fmt.Errorf("cursor belongs to %s, not %s", c.Kind, kind)
 	}
-	if c.ChatID == 0 || c.OffsetID <= 0 || c.Limit <= 0 || c.Limit > 100 {
+	if c.ChatID <= 0 || c.OffsetID <= 0 || c.OffsetID > math.MaxInt32 || c.Limit <= 0 || c.Limit > 100 {
 		return messagePageCursor{}, fmt.Errorf("cursor contains invalid pagination state")
+	}
+	if c.TopMsgID < 0 || c.TopMsgID > math.MaxInt32 {
+		return messagePageCursor{}, fmt.Errorf("cursor contains invalid top message id")
+	}
+	if c.Kind == cursorKindReplies && (c.RootMessageID <= 0 || c.RootMessageID > math.MaxInt32) {
+		return messagePageCursor{}, fmt.Errorf("cursor is missing valid root message id")
+	}
+	if c.Kind == cursorKindSearch && strings.TrimSpace(c.Query) == "" {
+		return messagePageCursor{}, fmt.Errorf("cursor is missing search query")
 	}
 	return c, nil
 }

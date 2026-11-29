@@ -11,6 +11,7 @@ import (
 
 	"github.com/tolmachov/mcp-telegram/internal/presentation"
 	"github.com/tolmachov/mcp-telegram/internal/tgclient"
+	"github.com/tolmachov/mcp-telegram/internal/tgid"
 )
 
 // MessageLinkResolveHandler handles the ResolveMessageLink tool. It turns a
@@ -155,25 +156,51 @@ func parseTMeLink(raw string) (parsedLink, error) {
 	}
 
 	host := strings.ToLower(u.Host)
-	switch host {
-	case "t.me", "telegram.me", "telegram.dog":
+	switch {
+	case host == "t.me" || host == "telegram.me" || host == "telegram.dog":
 		// ok
-	case "resolve":
-		// tg://resolve?domain=foo&post=123 form — handled below via query.
+	case u.Scheme == "tg" && (host == "resolve" || host == "privatepost"):
+		// tg://resolve?domain=foo&post=123 or tg://privatepost?channel=123&post=456
 	default:
 		return parsedLink{}, fmt.Errorf("unsupported host %q (expected t.me, telegram.me or telegram.dog)", u.Host)
 	}
 
-	// tg://resolve?domain=foo&post=123 form.
-	if host == "resolve" || u.Scheme == "tg" {
+	// tg:// scheme forms.
+	if u.Scheme == "tg" {
 		q := u.Query()
+		if q.Get("comment") != "" {
+			return parsedLink{}, fmt.Errorf("comment links (?comment=...) point to a message in the channel's linked discussion group rather than the channel itself and are not supported; resolve the channel post without ?comment= instead")
+		}
+		if host == "privatepost" {
+			chStr, post := q.Get("channel"), q.Get("post")
+			if chStr == "" || post == "" {
+				return parsedLink{}, fmt.Errorf("tg://privatepost link missing channel or post")
+			}
+			channelRaw, err := strconv.ParseInt(chStr, 10, 64)
+			if err != nil || channelRaw <= 0 {
+				return parsedLink{}, fmt.Errorf("invalid channel id %q", chStr)
+			}
+			id, err := tgid.ParseMessageID(post)
+			if err != nil {
+				return parsedLink{}, fmt.Errorf("invalid post id %q", post)
+			}
+			topicID := 0
+			if thread := q.Get("thread"); thread != "" {
+				tid, err := tgid.ParseMessageID(thread)
+				if err != nil {
+					return parsedLink{}, fmt.Errorf("invalid thread id %q", thread)
+				}
+				topicID = tid.Int()
+			}
+			return newPrivateParsedLink(channelRaw, topicID, id.Int()), nil
+		}
 		domain := q.Get("domain")
 		post := q.Get("post")
 		if domain == "" || post == "" {
 			return parsedLink{}, fmt.Errorf("tg://resolve link missing domain or post")
 		}
-		id, err := strconv.Atoi(post)
-		if err != nil || id <= 0 {
+		id, err := tgid.ParseMessageID(post)
+		if err != nil {
 			return parsedLink{}, fmt.Errorf("invalid post id %q", post)
 		}
 		if err := validateUsername(domain); err != nil {
@@ -181,13 +208,26 @@ func parseTMeLink(raw string) (parsedLink, error) {
 		}
 		topicID := 0
 		if thread := q.Get("thread"); thread != "" {
-			tid, err := strconv.Atoi(thread)
-			if err != nil || tid <= 0 {
+			tid, err := tgid.ParseMessageID(thread)
+			if err != nil {
 				return parsedLink{}, fmt.Errorf("invalid thread id %q", thread)
 			}
-			topicID = tid
+			topicID = tid.Int()
 		}
-		return newPublicParsedLink(domain, topicID, id), nil
+		return newPublicParsedLink(domain, topicID, id.Int()), nil
+	}
+
+	q := u.Query()
+	if q.Get("comment") != "" {
+		return parsedLink{}, fmt.Errorf("comment links (?comment=...) point to a message in the channel's linked discussion group rather than the channel itself and are not supported; resolve the channel post without ?comment= instead")
+	}
+	var queryThreadID int
+	if thread := q.Get("thread"); thread != "" {
+		tid, err := tgid.ParseMessageID(thread)
+		if err != nil {
+			return parsedLink{}, fmt.Errorf("invalid thread id %q", thread)
+		}
+		queryThreadID = tid.Int()
 	}
 
 	// Path form: split and trim empty segments from both ends.
@@ -224,21 +264,21 @@ func parseTMeLink(raw string) (parsedLink, error) {
 		}
 		switch len(segments) {
 		case 3:
-			id, err := strconv.Atoi(segments[2])
-			if err != nil || id <= 0 {
+			id, err := tgid.ParseMessageID(segments[2])
+			if err != nil {
 				return parsedLink{}, fmt.Errorf("invalid message id %q", segments[2])
 			}
-			return newPrivateParsedLink(channelRaw, 0, id), nil
+			return newPrivateParsedLink(channelRaw, queryThreadID, id.Int()), nil
 		case 4:
-			tid, err := strconv.Atoi(segments[2])
-			if err != nil || tid <= 0 {
+			tid, err := tgid.ParseMessageID(segments[2])
+			if err != nil {
 				return parsedLink{}, fmt.Errorf("invalid topic id %q", segments[2])
 			}
-			id, err := strconv.Atoi(segments[3])
-			if err != nil || id <= 0 {
+			id, err := tgid.ParseMessageID(segments[3])
+			if err != nil {
 				return parsedLink{}, fmt.Errorf("invalid message id %q", segments[3])
 			}
-			return newPrivateParsedLink(channelRaw, tid, id), nil
+			return newPrivateParsedLink(channelRaw, tid.Int(), id.Int()), nil
 		default:
 			return parsedLink{}, fmt.Errorf("private channel link has too many segments")
 		}
@@ -253,21 +293,21 @@ func parseTMeLink(raw string) (parsedLink, error) {
 	}
 	switch len(segments) {
 	case 2:
-		id, err := strconv.Atoi(segments[1])
-		if err != nil || id <= 0 {
+		id, err := tgid.ParseMessageID(segments[1])
+		if err != nil {
 			return parsedLink{}, fmt.Errorf("invalid message id %q", segments[1])
 		}
-		return newPublicParsedLink(segments[0], 0, id), nil
+		return newPublicParsedLink(segments[0], queryThreadID, id.Int()), nil
 	case 3:
-		tid, err := strconv.Atoi(segments[1])
-		if err != nil || tid <= 0 {
+		tid, err := tgid.ParseMessageID(segments[1])
+		if err != nil {
 			return parsedLink{}, fmt.Errorf("invalid topic id %q", segments[1])
 		}
-		id, err := strconv.Atoi(segments[2])
-		if err != nil || id <= 0 {
+		id, err := tgid.ParseMessageID(segments[2])
+		if err != nil {
 			return parsedLink{}, fmt.Errorf("invalid message id %q", segments[2])
 		}
-		return newPublicParsedLink(segments[0], tid, id), nil
+		return newPublicParsedLink(segments[0], tid.Int(), id.Int()), nil
 	default:
 		return parsedLink{}, fmt.Errorf("link has too many path segments")
 	}
