@@ -64,3 +64,31 @@ func TestResolverPrecedenceAndTypes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, integer)
 }
+
+func TestResolverLazyStoreNotOpenedWhenAllValuesSet(t *testing.T) {
+	opened := 0
+	r := &Resolver{
+		values: fakeValues{
+			set:     map[string]bool{"api-id": true, "api-hash": true},
+			ints:    map[string]int{"api-id": 12345},
+			strings: map[string]string{"api-hash": "abc"},
+		},
+		openStore: func() (Store, error) {
+			opened++
+			return nil, assert.AnError
+		},
+	}
+
+	id, err := r.Int("api-id", "TELEGRAM_API_ID")
+	require.NoError(t, err)
+	assert.Equal(t, 12345, id)
+
+	hash, err := r.String("api-hash", "TELEGRAM_API_HASH")
+	require.NoError(t, err)
+	assert.Equal(t, "abc", hash)
+	assert.Zero(t, opened, "store must not be opened when CLI/env values are set")
+
+	_, err = r.String("unset", "MISSING")
+	require.ErrorIs(t, err, assert.AnError)
+	assert.Equal(t, 1, opened)
+}
