@@ -58,32 +58,36 @@ func Handler(chats *tgdata.ChatsCache) func(context.Context, *mcp.CompleteReques
 
 func (c *completer) handle(ctx context.Context, req *mcp.CompleteRequest) (*mcp.CompleteResult, error) {
 	if req == nil || req.Params == nil {
-		return result(nil), nil
+		return result(nil, 0), nil
 	}
 	value := req.Params.Argument.Value
 	switch req.Params.Argument.Name {
 	case "period":
-		return result(filterPrefix(summarize.PeriodNames(), value)), nil
+		vals := filterPrefix(summarize.PeriodNames(), value)
+		return result(vals, len(vals)), nil
 	case "chat":
-		return result(c.completeChats(ctx, value, false)), nil
+		vals, total := c.completeChats(ctx, value, false)
+		return result(vals, total), nil
 	case "chat_id":
-		return result(c.completeChats(ctx, value, true)), nil
+		vals, total := c.completeChats(ctx, value, true)
+		return result(vals, total), nil
 	default:
-		return result(nil), nil
+		return result(nil, 0), nil
 	}
 }
 
-// completeChats returns matching chat suggestions. When asID is true the
+// completeChats returns matching chat suggestions and the total match count
+// before truncation to maxCompletionValues. When asID is true the
 // returned values are numeric chat IDs (for the telegram://chats/{chat_id}/info
 // resource template); otherwise they are @usernames or titles (for prompt
 // arguments that accept "Chat ID, @username, or chat title").
 //
 // On any Telegram error it returns an empty list rather than failing the RPC —
 // a broken completion should never surface as a hard error to the client.
-func (c *completer) completeChats(ctx context.Context, value string, asID bool) []string {
+func (c *completer) completeChats(ctx context.Context, value string, asID bool) ([]string, int) {
 	set, err := c.candidates(ctx)
 	if err != nil {
-		return nil
+		return nil, 0
 	}
 	list := set.byName
 	if asID {
@@ -94,7 +98,7 @@ func (c *completer) completeChats(ctx context.Context, value string, asID bool) 
 	if query == "" {
 		// No query yet: offer the first chats (GetChats returns pinned and
 		// recently-active chats first), capped to the limit.
-		return list.vals[:min(len(list.vals), maxCompletionValues)]
+		return list.vals[:min(len(list.vals), maxCompletionValues)], len(list.vals)
 	}
 
 	ranks := fuzzy.RankFindNormalizedFold(query, list.labels)
@@ -104,7 +108,7 @@ func (c *completer) completeChats(ctx context.Context, value string, asID bool) 
 	for _, r := range ranks[:min(len(ranks), maxCompletionValues)] {
 		vals = append(vals, list.vals[r.OriginalIndex])
 	}
-	return vals
+	return vals, len(ranks)
 }
 
 // candidates returns the candidates for the current snapshot, rebuilding them
@@ -180,14 +184,15 @@ func filterPrefix(values []string, value string) []string {
 	return out
 }
 
-func result(values []string) *mcp.CompleteResult {
+func result(values []string, total int) *mcp.CompleteResult {
 	if values == nil {
 		values = []string{}
 	}
 	return &mcp.CompleteResult{
 		Completion: mcp.CompletionResultDetails{
-			Values: values,
-			Total:  len(values),
+			Values:  values,
+			Total:   total,
+			HasMore: total > len(values),
 		},
 	}
 }

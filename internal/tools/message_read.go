@@ -94,7 +94,19 @@ func (h *MessageReadHandler) handle(ctx context.Context, req *mcp.CallToolReques
 		return ErrResult(fmt.Sprintf("Cannot process more than %d chats at once. Split the request into batches.", maxMarkAsReadChats)), nil, nil
 	}
 
-	results := make([]markReadResult, 0, len(in.ChatIDs))
+	// Deduplicate chat_ids while preserving caller order so duplicate IDs do
+	// not trigger redundant RPCs or inflated tallies.
+	chatIDs := make([]int64, 0, len(in.ChatIDs))
+	seen := make(map[int64]struct{}, len(in.ChatIDs))
+	for _, id := range in.ChatIDs {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		chatIDs = append(chatIDs, id)
+	}
+
+	results := make([]markReadResult, 0, len(chatIDs))
 	// record adds one chat's outcome. Ordinary errors don't stop the batch —
 	// partial failures are surfaced via the result payload and logged as
 	// warnings for the operator. A systemic error is the exception (tgclient.IsSystemic): a flood wait is
@@ -121,11 +133,11 @@ func (h *MessageReadHandler) handle(ctx context.Context, req *mcp.CallToolReques
 	// Resolve every chat first: channels need their top message ID, which one
 	// messages.getPeerDialogs call fetches for all of them.
 	var pending, channelIDs []int64
-	for i, chatID := range in.ChatIDs {
+	for i, chatID := range chatIDs {
 		peer, err := h.peers.Resolve(ctx, chatID)
 		if err != nil {
 			if record(markReadResult{chatID: chatID, err: err}) {
-				return stopped(append(pending, in.ChatIDs[i+1:]...), err)
+				return stopped(append(pending, chatIDs[i+1:]...), err)
 			}
 			continue
 		}

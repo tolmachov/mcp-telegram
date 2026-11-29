@@ -8,13 +8,32 @@ package prompts
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/tolmachov/mcp-telegram/internal/summarize"
 )
 
 // Register adds all mcp-telegram prompts to the given MCP server.
 func Register(s *mcp.Server) {
+	RegisterReadOnly(s)
+
+	s.AddPrompt(&mcp.Prompt{
+		Name:        "find-and-reply",
+		Description: "Find a specific message in a chat by content/sender and draft a reply to it. Requires user confirmation before sending.",
+		Arguments: []*mcp.PromptArgument{
+			{Name: "chat", Description: "Chat ID, @username, or chat title to search in", Required: true},
+			{Name: "query", Description: "What to look for (e.g. 'message from Alice about deadline')", Required: true},
+			{Name: "reply", Description: "Reply text or instruction (e.g. 'agree and propose Friday 3pm')", Required: true},
+		},
+	}, handleFindAndReply)
+}
+
+// RegisterReadOnly adds only read-only prompts (used by the research variant,
+// which omits mutating tools such as SendMessage).
+func RegisterReadOnly(s *mcp.Server) {
 	s.AddPrompt(&mcp.Prompt{
 		Name:        "daily-digest",
 		Description: "Summarise what happened across all chats over a recent period (default: today). Walks unread/active chats and produces a per-chat digest.",
@@ -31,22 +50,23 @@ func Register(s *mcp.Server) {
 			{Name: "period", Description: "Time period: 'day', 'week' (default), or 'month'"},
 		},
 	}, handleChatCatchup)
+}
 
-	s.AddPrompt(&mcp.Prompt{
-		Name:        "find-and-reply",
-		Description: "Find a specific message in a chat by content/sender and draft a reply to it. Requires user confirmation before sending.",
-		Arguments: []*mcp.PromptArgument{
-			{Name: "chat", Description: "Chat ID, @username, or chat title to search in", Required: true},
-			{Name: "query", Description: "What to look for (e.g. 'message from Alice about deadline')", Required: true},
-			{Name: "reply", Description: "Reply text or instruction (e.g. 'agree and propose Friday 3pm')", Required: true},
-		},
-	}, handleFindAndReply)
+func validatePeriod(raw, defaultPeriod string) (string, error) {
+	period := strings.TrimSpace(raw)
+	if period == "" {
+		return defaultPeriod, nil
+	}
+	if !slices.Contains(summarize.PeriodNames(), period) {
+		return "", fmt.Errorf("invalid period %q: must be one of %s", period, strings.Join(summarize.PeriodNames(), ", "))
+	}
+	return period, nil
 }
 
 func handleDailyDigest(_ context.Context, request *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
-	period := request.Params.Arguments["period"]
-	if period == "" {
-		period = "day"
+	period, err := validatePeriod(request.Params.Arguments["period"], "day")
+	if err != nil {
+		return nil, err
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Build a digest of Telegram activity over the last %s:\n", period)
@@ -64,9 +84,9 @@ func handleChatCatchup(_ context.Context, request *mcp.GetPromptRequest) (*mcp.G
 	if chat == "" {
 		return nil, fmt.Errorf("argument 'chat' is required")
 	}
-	period := request.Params.Arguments["period"]
-	if period == "" {
-		period = "week"
+	period, err := validatePeriod(request.Params.Arguments["period"], "week")
+	if err != nil {
+		return nil, err
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Catch me up on chat %q (last %s):\n", chat, period)

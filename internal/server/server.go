@@ -406,7 +406,11 @@ func (s *Server) buildAssembly(ctx context.Context, client telegramClient, logge
 			resources.NewChatsHandler(chatsCache),
 		})
 		resources.RegisterChatTemplate(srv, peers)
-		prompts.Register(srv)
+		if s.mode.researchOnly() {
+			prompts.RegisterReadOnly(srv)
+		} else {
+			prompts.Register(srv)
+		}
 		srv.AddReceivingMiddleware(s.clientDownMiddleware(client))
 	}
 

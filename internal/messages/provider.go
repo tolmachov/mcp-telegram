@@ -422,6 +422,9 @@ func (p *Provider) processHistory(history tg.MessagesMessagesClass, peer tg.Inpu
 	_, complete := hist.(*tg.MessagesMessages)
 	hasMore := !complete && len(messages) > 0
 
+	if p.peers != nil {
+		p.peers.Remember(hist.GetUsers(), hist.GetChats())
+	}
 	result.Users, result.Chats = nameMaps(hist.GetUsers(), hist.GetChats())
 	result.Messages = p.extractMessages(messages, result.Users, result.Chats, peer)
 	result.Count = len(result.Messages)
@@ -546,6 +549,9 @@ func extractURLEntities(msg *tg.Message) []string {
 }
 
 func (p *Provider) getReadInboxMaxID(ctx context.Context, peer tg.InputPeerClass) (int, error) {
+	if err := p.wait(ctx); err != nil {
+		return 0, err
+	}
 	result, err := p.peers.Client().MessagesGetPeerDialogs(ctx, []tg.InputDialogPeerClass{
 		&tg.InputDialogPeer{Peer: peer},
 	})

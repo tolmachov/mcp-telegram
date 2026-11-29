@@ -122,6 +122,7 @@ func (h *JoinChatHandler) joinByInvite(ctx context.Context, chat, hash string) (
 	if err != nil {
 		return joinError(chat, &JoinChatResult{Status: statusAlreadyMember, Chat: chat}, err)
 	}
+	rememberJoinResult(h.peers, res)
 	return nil, joinResultFrom(chat, statusJoined, res), nil
 }
 
@@ -151,6 +152,7 @@ func (h *JoinChatHandler) joinKnown(ctx context.Context, chat string) (*mcp.Call
 	if err != nil {
 		return joinError(chat, known, err)
 	}
+	rememberJoinResult(h.peers, res)
 	out := joinResultFrom(chat, statusJoined, res)
 	if out.ChatID == 0 {
 		fillJoinResultFromChannel(out, channel)
@@ -397,6 +399,22 @@ func fillJoinResultFromChannel(out *JoinChatResult, channel *tg.Channel) {
 	out.ChatID = channel.ID
 	out.Title = channel.Title
 	out.Kind = tgdata.ChannelType(channel)
+}
+
+// rememberJoinResult caches any users and chats carried in a successful join
+// response so subsequent tool calls can resolve the newly joined chat without
+// an extra probe.
+func rememberJoinResult(peers *tgclient.Resolver, res tg.MessagesChatInviteJoinResultClass) {
+	okRes, ok := res.(*tg.MessagesChatInviteJoinResultOk)
+	if !ok {
+		return
+	}
+	switch v := okRes.Updates.(type) {
+	case *tg.Updates:
+		peers.Remember(v.Users, v.Chats)
+	case *tg.UpdatesCombined:
+		peers.Remember(v.Users, v.Chats)
+	}
 }
 
 // chatInfoFromUpdates pulls the first channel/group out of an UpdatesClass so

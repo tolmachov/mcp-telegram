@@ -174,6 +174,9 @@ func (p *Provider) processGlobalHistory(history tg.MessagesMessagesClass) (*Glob
 	// Telegram ID; userByID / channelByID hold full records so access_hash
 	// lookups for cursor construction are O(1) too.
 	users, chats := tg.UserClassArray(hist.GetUsers()), tg.ChatClassArray(hist.GetChats())
+	if p.peers != nil {
+		p.peers.Remember(users, chats)
+	}
 	userMap, chatTitleMap := nameMaps(users, chats)
 	userByID := users.UserToMap()
 	channelByID := chats.ChannelToMap()
