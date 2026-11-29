@@ -66,3 +66,37 @@ func TestClientIPFallsBackToRemoteAddr(t *testing.T) {
 	req.RemoteAddr = "192.0.2.9:4433"
 	assert.Equal(t, "192.0.2.9", clientIP(req, 0))
 }
+
+func TestClientIPXFFHardening(t *testing.T) {
+	t.Run("garbage left prefix does not fall back to proxy RemoteAddr", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/token", nil)
+		req.RemoteAddr = "127.0.0.1:9"
+		req.Header.Set("X-Forwarded-For", "garbage-spoof, 198.51.100.7")
+		assert.Equal(t, "198.51.100.7", clientIP(req, 1))
+	})
+	t.Run("multiple X-Forwarded-For headers are combined", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/token", nil)
+		req.RemoteAddr = "127.0.0.1:9"
+		req.Header.Add("X-Forwarded-For", "203.0.113.1")
+		req.Header.Add("X-Forwarded-For", "198.51.100.9")
+		assert.Equal(t, "198.51.100.9", clientIP(req, 1))
+	})
+	t.Run("ipv6 addresses bucket by /64 prefix", func(t *testing.T) {
+		req1 := httptest.NewRequest(http.MethodPost, "/token", nil)
+		req1.RemoteAddr = "127.0.0.1:9"
+		req1.Header.Set("X-Forwarded-For", "2001:db8:abcd:0012::1")
+
+		req2 := httptest.NewRequest(http.MethodPost, "/token", nil)
+		req2.RemoteAddr = "127.0.0.1:9"
+		req2.Header.Set("X-Forwarded-For", "2001:db8:abcd:0012::ffff")
+
+		assert.Equal(t, "2001:db8:abcd:12::/64", clientIP(req1, 1))
+		assert.Equal(t, clientIP(req1, 1), clientIP(req2, 1))
+	})
+	t.Run("malformed trusted hop falls back to RemoteAddr", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/token", nil)
+		req.RemoteAddr = "127.0.0.1:9"
+		req.Header.Set("X-Forwarded-For", "203.0.113.1, not-an-ip")
+		assert.Equal(t, "127.0.0.1", clientIP(req, 1))
+	})
+}

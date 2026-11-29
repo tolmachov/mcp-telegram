@@ -140,6 +140,12 @@ func (c *Config) Validate() error {
 	if strings.HasSuffix(c.IssuerURL, "/") {
 		return fmt.Errorf("issuer URL %q must not end with a slash", c.IssuerURL)
 	}
+	if u.Path != "" {
+		return fmt.Errorf("issuer URL %q must not contain a path", c.IssuerURL)
+	}
+	if u.User != nil {
+		return fmt.Errorf("issuer URL %q must not contain userinfo", c.IssuerURL)
+	}
 	if u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("issuer URL %q must not contain a query or fragment", c.IssuerURL)
 	}
@@ -155,12 +161,33 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("at least one token key is required")
 	}
 	for _, r := range c.ExtraRedirects {
-		if _, err := url.Parse(r); err != nil {
-			return fmt.Errorf("invalid extra redirect URI %q: %w", r, err)
+		if err := validateExtraRedirect(r); err != nil {
+			return err
 		}
 	}
 	if c.TrustedProxyHops < 0 || c.TrustedProxyHops > 16 {
 		return fmt.Errorf("trusted proxy hops must be between 0 and 16")
+	}
+	return nil
+}
+
+func validateExtraRedirect(raw string) error {
+	if raw == "" {
+		return fmt.Errorf("invalid extra redirect URI %q: must not be empty", raw)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid extra redirect URI %q: %w", raw, err)
+	}
+	if u.Scheme == "" {
+		return fmt.Errorf("invalid extra redirect URI %q: scheme is required", raw)
+	}
+	if u.Fragment != "" {
+		return fmt.Errorf("invalid extra redirect URI %q: fragment is not allowed", raw)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "javascript", "data", "vbscript", "file", "blob":
+		return fmt.Errorf("invalid extra redirect URI %q: scheme %q is not allowed", raw, u.Scheme)
 	}
 	return nil
 }

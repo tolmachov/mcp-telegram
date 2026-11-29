@@ -3,6 +3,7 @@ package authsrv
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"golang.org/x/time/rate"
@@ -41,35 +42,58 @@ func (l *ipRateLimiter) wrap(next http.Handler) http.Handler {
 	})
 }
 
-// clientIP extracts the caller's IP for rate-limit bucketing.
+// clientIP extracts the caller's IP (or IPv6 /64 prefix) for rate-limit
+// bucketing.
 //
 // Trust model: a zero trusted-hop count ignores forwarding headers completely.
-// With N trusted hops, every X-Forwarded-For element must be a valid IP and the
-// selected client is the address immediately to the left of those N proxies;
-// malformed or incomplete chains fall back to RemoteAddr.
+// With N trusted hops, only the rightmost N entries across all
+// X-Forwarded-For headers are parsed; client-supplied garbage to the left of
+// the trusted proxies is ignored rather than forcing a fallback to the proxy's
+// RemoteAddr. Missing or malformed trusted entries fall back to RemoteAddr.
+// IPv6 addresses are bucketed by their /64 prefix so a single allocation
+// cannot evade limits by rotating interface identifiers.
 func clientIP(r *http.Request, trustedProxyHops int) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	remote := net.ParseIP(host)
-	if remote == nil || trustedProxyHops == 0 {
+	remote, err := netip.ParseAddr(host)
+	if err != nil {
 		return host
+	}
+	remote = remote.Unmap()
+	if trustedProxyHops == 0 {
+		return bucketAddr(remote)
 	}
 
-	entries := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
-	chain := make([]string, 0, len(entries)+1)
-	for _, raw := range entries {
-		ip := strings.TrimSpace(raw)
-		if net.ParseIP(ip) == nil {
-			return host
+	var tokens []string
+	for _, header := range r.Header.Values("X-Forwarded-For") {
+		for raw := range strings.SplitSeq(header, ",") {
+			tokens = append(tokens, strings.TrimSpace(raw))
 		}
-		chain = append(chain, ip)
 	}
-	chain = append(chain, remote.String())
-	idx := len(chain) - 1 - trustedProxyHops
-	if idx < 0 || idx >= len(chain) {
-		return host
+	if len(tokens) < trustedProxyHops {
+		return bucketAddr(remote)
 	}
-	return chain[idx]
+	// Only the rightmost trustedProxyHops tokens were appended by trusted
+	// proxies; verify each of them and select the leftmost trusted entry.
+	start := len(tokens) - trustedProxyHops
+	var selected netip.Addr
+	for i := start; i < len(tokens); i++ {
+		addr, parseErr := netip.ParseAddr(tokens[i])
+		if parseErr != nil {
+			return bucketAddr(remote)
+		}
+		if i == start {
+			selected = addr.Unmap()
+		}
+	}
+	return bucketAddr(selected)
+}
+
+func bucketAddr(addr netip.Addr) string {
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
 }

@@ -1,12 +1,14 @@
 package authsrv
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/tolmachov/mcp-telegram/internal/sessionstore"
 	"github.com/tolmachov/mcp-telegram/internal/tgid"
@@ -55,7 +57,7 @@ func (a *AuthServer) tokenFromCode(w http.ResponseWriter, r *http.Request, form 
 		a.tokenError(w, http.StatusBadRequest, "invalid_grant", "client_id mismatch")
 		return
 	}
-	if ru := form.Get("redirect_uri"); ru != "" && ru != cc.RedirectURI {
+	if form.Get("redirect_uri") != cc.RedirectURI {
 		a.tokenError(w, http.StatusBadRequest, "invalid_grant", "redirect_uri mismatch")
 		return
 	}
@@ -78,7 +80,7 @@ func (a *AuthServer) tokenFromCode(w http.ResponseWriter, r *http.Request, form 
 		a.tokenError(w, http.StatusBadRequest, "invalid_grant", "authorization code was already used")
 		return
 	}
-	a.mintTokens(w, mintInput{
+	a.mintTokens(w, now, mintInput{
 		Subject: cc.Subject, Username: cc.Username, ClientID: cc.ClientID,
 		grant: cc.grantClaims, Generation: 0, LoginAt: now.Unix(),
 	})
@@ -98,6 +100,10 @@ func (a *AuthServer) tokenFromRefresh(w http.ResponseWriter, r *http.Request, fo
 	}
 	if clientID := form.Get("client_id"); clientID != "" && clientID != rc.ClientID {
 		a.tokenError(w, http.StatusBadRequest, "invalid_grant", "client_id mismatch")
+		return
+	}
+	if resource := form.Get("resource"); resource != "" && normalizeResource(resource) != a.cfg.IssuerURL {
+		a.tokenError(w, http.StatusBadRequest, "invalid_target", "unknown resource")
 		return
 	}
 	userID := rc.Subject
@@ -128,7 +134,11 @@ func (a *AuthServer) tokenFromRefresh(w http.ResponseWriter, r *http.Request, fo
 	}
 	if rotation != sessionstore.GrantRotated {
 		if rotation == sessionstore.GrantReplay {
-			if revokeErr := a.store.Revoke(r.Context(), userID, rc.SessionID); revokeErr != nil {
+			// Detach from the request context so a client disconnecting
+			// immediately cannot abort the replay revocation.
+			revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), finalizeTimeout)
+			defer cancel()
+			if revokeErr := a.store.Revoke(revokeCtx, userID, rc.SessionID); revokeErr != nil {
 				a.logger.Error("refresh replay session revocation failed", "user_id", userID, "err", revokeErr)
 			}
 			a.invalidate(userID, rc.SessionID)
@@ -138,7 +148,7 @@ func (a *AuthServer) tokenFromRefresh(w http.ResponseWriter, r *http.Request, fo
 		return
 	}
 
-	a.mintTokens(w, mintInput{
+	a.mintTokens(w, now, mintInput{
 		Subject: rc.Subject, Username: rc.Username, ClientID: rc.ClientID,
 		grant: rc.grantClaims, Generation: rc.Generation + 1, LoginAt: rc.LoginAt,
 	})
@@ -154,8 +164,7 @@ type mintInput struct {
 
 // mintTokens issues an access and refresh token pair. sealBlob refuses claims
 // that would not open again, which answers 500.
-func (a *AuthServer) mintTokens(w http.ResponseWriter, in mintInput) {
-	now := a.now()
+func (a *AuthServer) mintTokens(w http.ResponseWriter, now time.Time, in mintInput) {
 	expiresAt := now.Add(accessTokenTTL)
 	accessToken, err := sealBlob(a.sealer, accessBlob, accessClaims{
 		Subject: in.Subject, Username: in.Username, ClientID: in.ClientID,
@@ -166,9 +175,10 @@ func (a *AuthServer) mintTokens(w http.ResponseWriter, in mintInput) {
 		a.tokenError(w, http.StatusInternalServerError, "server_error", "internal error")
 		return
 	}
+	refreshIssuedAt := max(now.Unix(), in.LoginAt)
 	refreshToken, err := sealBlob(a.sealer, refreshBlob, refreshClaims{
 		Subject: in.Subject, Username: in.Username, ClientID: in.ClientID,
-		grantClaims: in.grant, Generation: in.Generation, IssuedAt: now.Unix(), LoginAt: in.LoginAt,
+		grantClaims: in.grant, Generation: in.Generation, IssuedAt: refreshIssuedAt, LoginAt: in.LoginAt,
 	})
 	if err != nil {
 		a.logger.Error("sealing refresh token failed", "err", err)
@@ -183,8 +193,40 @@ func (a *AuthServer) mintTokens(w http.ResponseWriter, in mintInput) {
 // the issuer verbatim and are compared exactly.
 func normalizeResource(resource string) string { return strings.TrimRight(resource, "/") }
 
+// validCodeVerifier checks RFC 7636 §4.1: 43-128 unreserved characters.
+func validCodeVerifier(verifier string) bool {
+	if len(verifier) < 43 || len(verifier) > 128 {
+		return false
+	}
+	for i := range len(verifier) {
+		c := verifier[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '.' || c == '_' || c == '~' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// validCodeChallenge checks RFC 7636 §4.2 for S256: 43 unpadded base64url chars.
+func validCodeChallenge(challenge string) bool {
+	if len(challenge) != 43 {
+		return false
+	}
+	for i := range len(challenge) {
+		c := challenge[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func verifyPKCE(verifier, challenge string) bool {
-	if verifier == "" || challenge == "" {
+	if !validCodeVerifier(verifier) || !validCodeChallenge(challenge) {
 		return false
 	}
 	sum := sha256.Sum256([]byte(verifier))

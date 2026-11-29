@@ -167,7 +167,7 @@ func (a *AuthServer) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /authorize", rl.wrap(http.HandlerFunc(a.handleAuthorize)))
 	mux.Handle("GET /login/qr", rl.wrap(http.HandlerFunc(a.handleLoginQR)))
 	mux.Handle("GET /login/poll", rl.wrap(http.HandlerFunc(a.handleLoginPoll)))
-	mux.Handle("POST /login/password", rl.wrap(http.HandlerFunc(a.handleLoginPassword)))
+	mux.Handle("POST /login/password", rl.wrap(http.NewCrossOriginProtection().Handler(http.HandlerFunc(a.handleLoginPassword))))
 	mux.Handle("POST /token", rl.wrap(http.HandlerFunc(a.handleToken)))
 	mux.Handle("POST /revoke", rl.wrap(http.HandlerFunc(a.handleRevoke)))
 }
