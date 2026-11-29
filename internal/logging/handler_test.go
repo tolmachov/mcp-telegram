@@ -138,3 +138,73 @@ func TestParseLevel(t *testing.T) {
 		t.Error("ParseLevel accepted an unknown level")
 	}
 }
+
+func TestParseFormat(t *testing.T) {
+	cases := map[string]Format{
+		"":       "",
+		"json":   FormatJSON,
+		"JSON":   FormatJSON,
+		" text ": FormatText,
+	}
+	for in, want := range cases {
+		got, err := ParseFormat(in)
+		if err != nil || got != want {
+			t.Errorf("ParseFormat(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
+		}
+	}
+	if _, err := ParseFormat("jsonl"); err == nil {
+		t.Error("ParseFormat accepted an unknown format")
+	}
+}
+
+func TestJSONHandlerWithGroupKeepsGCPRootFields(t *testing.T) {
+	var buf bytes.Buffer
+	log := newJSONLogger(t, &buf, slog.LevelInfo).WithGroup("req")
+	log.Error("failed", "msg", "inner-msg", "level", "inner-level")
+
+	m := decodeLast(t, &buf)
+	if m["@type"] != reportedErrorType {
+		t.Errorf("@type = %v, want %v at root", m["@type"], reportedErrorType)
+	}
+	if _, ok := m["serviceContext"].(map[string]any); !ok {
+		t.Errorf("serviceContext missing at root: %v", m)
+	}
+	if _, ok := m["logging.googleapis.com/sourceLocation"].(map[string]any); !ok {
+		t.Errorf("sourceLocation missing at root: %v", m)
+	}
+	reqGroup, ok := m["req"].(map[string]any)
+	if !ok {
+		t.Fatalf("req group missing: %v", m)
+	}
+	if reqGroup["msg"] != "inner-msg" || reqGroup["level"] != "inner-level" {
+		t.Errorf("nested group keys should not be renamed: %v", reqGroup)
+	}
+}
+
+func TestJSONHandlerNestedWithGroupPreservesAttrDepth(t *testing.T) {
+	var buf bytes.Buffer
+	log := newJSONLogger(t, &buf, slog.LevelInfo).
+		WithGroup("request").
+		With("request_id", "r1").
+		WithGroup("db")
+	log.Info("query", "rows", 1)
+
+	m := decodeLast(t, &buf)
+	reqGroup, ok := m["request"].(map[string]any)
+	if !ok {
+		t.Fatalf("request group missing: %v", m)
+	}
+	if reqGroup["request_id"] != "r1" {
+		t.Errorf("request.request_id = %v, want r1 (full request group: %v)", reqGroup["request_id"], reqGroup)
+	}
+	dbGroup, ok := reqGroup["db"].(map[string]any)
+	if !ok {
+		t.Fatalf("request.db group missing: %v", reqGroup)
+	}
+	if dbGroup["rows"] != float64(1) {
+		t.Errorf("request.db.rows = %v, want 1", dbGroup["rows"])
+	}
+	if _, moved := dbGroup["request_id"]; moved {
+		t.Errorf("request_id must not move into request.db: %v", dbGroup)
+	}
+}
