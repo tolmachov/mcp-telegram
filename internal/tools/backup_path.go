@@ -32,12 +32,19 @@ func DefaultBackupDir() (string, error) {
 
 // sanitizeFilename removes or replaces characters that are invalid in filenames.
 func sanitizeFilename(name string) string {
-	invalid := []string{"/", "\\", ":", "*", "?", "\"", "<", ">", "|", "\n", "\r", "\t"}
-	result := name
-	for _, char := range invalid {
-		result = strings.ReplaceAll(result, char, "_")
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		switch {
+		case r <= 0x1f || r == 0x7f:
+			b.WriteByte('_')
+		case strings.ContainsRune(`/\\:*?"<>|`, r):
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
 	}
-	result = strings.Trim(result, " .")
+	result := strings.Trim(b.String(), " .")
 	// Filesystems limit names in bytes, not runes. Keep enough room for the
 	// timestamp and extension appended by the caller without splitting UTF-8.
 	if len(result) > maxFilenameBytes {
@@ -125,7 +132,16 @@ func isPathAllowed(targetPath string, allowedPaths []string) error {
 // reattaching the unresolved tail in that case would let an attacker who
 // can place a symlink behind a permission-denied directory bypass the
 // sandbox.
+const maxSymlinkHops = 40
+
 func resolveSymlinks(p string) (string, error) {
+	return resolveSymlinksDepth(p, 0)
+}
+
+func resolveSymlinksDepth(p string, depth int) (string, error) {
+	if depth > maxSymlinkHops {
+		return "", fmt.Errorf("evaluating symlinks for %q: too many levels of symbolic links", p)
+	}
 	p = filepath.Clean(p)
 	resolved, err := filepath.EvalSymlinks(p)
 	if err == nil {
@@ -134,13 +150,26 @@ func resolveSymlinks(p string) (string, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("evaluating symlinks for %q: %w", p, err)
 	}
+	// EvalSymlinks returns ErrNotExist for a dangling symlink too. Inspect
+	// Lstat so a dangling symlink inside an allowed directory pointing outside
+	// cannot slip through as a non-existent local child.
+	if fi, lerr := os.Lstat(p); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+		target, rerr := os.Readlink(p)
+		if rerr != nil {
+			return "", fmt.Errorf("reading symlink %q: %w", p, rerr)
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(p), target)
+		}
+		return resolveSymlinksDepth(target, depth+1)
+	}
 	// Path does not exist yet — walk up to the closest existing ancestor,
 	// resolve that, and join the unresolved tail back on.
 	parent := filepath.Dir(p)
 	if parent == p {
 		return p, nil
 	}
-	resolvedParent, err := resolveSymlinks(parent)
+	resolvedParent, err := resolveSymlinksDepth(parent, depth+1)
 	if err != nil {
 		return "", err
 	}

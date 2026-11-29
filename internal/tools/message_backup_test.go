@@ -311,3 +311,20 @@ func TestDefaultBackupDir(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(stateHome, "mcp-telegram", "backups"), dir)
 }
+
+func TestIsPathAllowedRejectsDanglingSymlinkEscape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require elevated privileges on Windows")
+	}
+	tmpDir := t.TempDir()
+	allowedDir := filepath.Join(tmpDir, "allowed")
+	outsideDir := filepath.Join(tmpDir, "outside")
+	require.NoError(t, os.MkdirAll(allowedDir, 0o750))
+	require.NoError(t, os.MkdirAll(outsideDir, 0o750))
+
+	dangling := filepath.Join(allowedDir, "escape.txt")
+	require.NoError(t, os.Symlink(filepath.Join(outsideDir, "not-yet-created.txt"), dangling))
+
+	err := isPathAllowed(dangling, []string{allowedDir})
+	require.Error(t, err, "dangling symlink pointing outside allowed root must be rejected")
+}
