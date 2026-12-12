@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	cloud.google.com/go/firestore v1.29.2
-	github.com/google/jsonschema-go v0.4.3
+	github.com/google/jsonschema-go v0.4.4
 	github.com/gotd/log v0.1.0
 	github.com/gotd/td v0.166.1
 	github.com/keybase/go-keychain v0.0.1
