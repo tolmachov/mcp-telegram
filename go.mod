@@ -19,7 +19,7 @@ require (
 	golang.org/x/term v0.48.0
 	golang.org/x/time v0.16.0
 	google.golang.org/api v0.317.0
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.85.1
 	pgregory.net/rapid v1.3.0
 	rsc.io/qr v0.2.0
 )
