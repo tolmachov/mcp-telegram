@@ -12,7 +12,7 @@ COPY . .
 ARG VERSION=docker
 RUN go build -ldflags="-s -w -X github.com/tolmachov/mcp-telegram/internal.Version=${VERSION}" -o mcp-telegram .
 
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # ca-certificates is required for the HTTPS summarize providers (Anthropic,
 # Gemini); without it their TLS handshakes fail inside the container.
